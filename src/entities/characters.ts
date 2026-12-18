@@ -42,6 +42,14 @@ export class Trait {
 
 export type CharacterType = 'townsfolk' | 'minion' | 'villain' | 'outsiderGood' | 'outsiderEvil';
 
+export const characterGroups: ReadonlyArray<{ type: CharacterType; label: string }> = [
+  { type: 'townsfolk', label: 'Townsfolk' },
+  { type: 'minion', label: 'Minions' },
+  { type: 'villain', label: 'Villains' },
+  { type: 'outsiderGood', label: 'Good outsiders' },
+  { type: 'outsiderEvil', label: 'Evil outsiders' },
+];
+
 export class Character {
   includeInGame: boolean;
   randomNumber: number;

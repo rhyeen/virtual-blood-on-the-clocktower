@@ -7,8 +7,6 @@ interface Props {
 
 export const StorytellerText: FunctionComponent<Props> = (props): ReactElement => {
   return (
-    <span style={{ color: '#04727a' }}><span style={{
-      fontWeight: 'bold',
-    }}>Storyteller{props.sendTo ? `, send to ${props.sendTo}` : ''}:</span> {props.text}</span>
+    <span className="storyteller-message"><strong>Storyteller{props.sendTo ? `, send to ${props.sendTo}` : ''}:</strong> {props.text}</span>
   );
 }

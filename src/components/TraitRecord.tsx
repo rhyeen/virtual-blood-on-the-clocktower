@@ -1,4 +1,4 @@
-import { FunctionComponent, ReactElement } from 'react';
+import { FunctionComponent } from 'react';
 import { Trait } from '../entities/characters';
 
 interface Props {
@@ -6,28 +6,14 @@ interface Props {
   update: (trait: Trait) => void;
 }
 
-export const TraitRecord: FunctionComponent<Props> = (props): ReactElement => {
-  const tr = props.trait;
-
-  return (
-    <div style={{
-      display: 'flex',
-      columnGap: '10px',
-    }}>
-      <div style={{
-        width: '20px',
-        textAlign: 'center',
-      }}>{tr.randomNumber}</div>
-      <div style={{
-        width: '150px',
-      }}>{tr.role}</div>
-      <div style={{
-        width: '150px',
-      }}><input value={tr.player ?? ''} onChange={(e) => {
-        const c = tr.copy();
-        c.player = e.target.value;
-        props.update(c);
-      }} /></div>
-    </div>
-  );
-}
+export const TraitRecord: FunctionComponent<Props> = ({ trait, update }) => (
+  <div className="trait-row">
+    <span className="draw-number">{trait.randomNumber}</span>
+    <div className="character-name">{trait.role}</div>
+    <input aria-label={`${trait.role} trait player`} placeholder="Unassigned" value={trait.player ?? ''} onChange={(e) => {
+      const updated = trait.copy();
+      updated.player = e.target.value;
+      update(updated);
+    }} />
+  </div>
+);

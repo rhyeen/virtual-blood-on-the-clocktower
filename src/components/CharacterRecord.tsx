@@ -1,80 +1,59 @@
-import { FunctionComponent, ReactElement } from 'react';
+import { FunctionComponent, ReactElement, useId } from 'react';
 import { Character } from '../entities/characters';
 
 interface Props {
   character: Character;
   update: (character: Character) => void;
+  traits?: string[];
+  onPlayerFocusChange?: (focused: boolean) => void;
   killOnly?: boolean;
+  killDisabled?: boolean;
   note?: string;
 }
 
-export const CharacterRecord: FunctionComponent<Props> = (props): ReactElement => {
-  const ch = props.character;
-
-  let backgroundColor = '#ff0000';
-  switch (ch.type) {
-    case 'townsfolk':
-      backgroundColor = '#bbffbb';
-      break;
-    case 'minion':
-      backgroundColor = '#ffbb77';
-      break;
-    case 'villain':
-      backgroundColor = '#ff8888';
-      break;
-    case 'outsiderGood':
-      backgroundColor = '#d6ffd6';
-      break;
-    case 'outsiderEvil':
-      backgroundColor = '#ffdd99';
-      break;
-  }
-
+export const CharacterRecord: FunctionComponent<Props> = ({ character, update, traits, onPlayerFocusChange, killOnly, killDisabled, note }): ReactElement => {
+  const roleId = useId();
   return (
-    <div style={{
-      display: 'flex',
-      columnGap: '10px',
-      backgroundColor,
-      padding: '5px',
-    }}>
-      {!props.killOnly && <div style={{
-        width: '20px',
-        textAlign: 'center',
-      }}>{ch.randomNumber}</div>}
-      <div style={{
-        width: '150px',
-      }}>{ch.role}</div>
-      <div style={{
-        width: '150px',
-      }}><input value={ch.player ?? ''} onChange={(e) => {
-        const c = ch.copy();
-        c.player = e.target.value;
-        c.sharedWithVillainIfUnused = false;
-        props.update(c);
-      }} disabled={props.killOnly} /></div>
-      <label><input type="checkbox" onChange={() => {
-        const c = ch.copy();
-        c.killed = !c.killed;
-        props.update(c);
-      }} checked={ch.killed} /> Killed</label>
-      {!props.killOnly && <label><input type="checkbox" onChange={() => {
-        const c = ch.copy();
-        c.finalVoteUsed = !c.finalVoteUsed;
-        props.update(c);
-      }} checked={ch.finalVoteUsed} disabled={!ch.killed} /> Final Vote</label>}
-      {!props.killOnly && <label>
-        <input
-          type="checkbox"
-          onChange={() => {
-            const c = ch.copy();
-            c.sharedWithVillainIfUnused = !c.sharedWithVillainIfUnused;
-            props.update(c);
-          }}
-          checked={ch.sharedWithVillainIfUnused}
-          disabled={!!(ch.player || ch.isEvil)}
-        /> Share Unused
+    <div className={killOnly ? 'outcome-row' : 'character-row'} data-alignment={character.type} data-killed={character.killed}>
+      {!killOnly && <span className="draw-number">{character.randomNumber}</span>}
+      <div id={roleId} className="character-name">{character.role}</div>
+      {killOnly ? <div className="outcome-player">{character.player}</div> : (
+        <div className="character-player">
+          <input aria-label={`${character.role} player`} placeholder="Unassigned" value={character.player ?? ''}
+            onFocus={() => onPlayerFocusChange?.(true)} onBlur={() => onPlayerFocusChange?.(false)} onChange={(e) => {
+            const updated = character.copy();
+            updated.player = e.target.value;
+            updated.sharedWithVillainIfUnused = false;
+            update(updated);
+          }} />
+          {!!traits?.length && <span className="row-traits">Traits · {traits.join(', ')}</span>}
+        </div>
+      )}
+      <label className="record-check">
+        <input type="checkbox" checked={character.killed} disabled={killDisabled} aria-describedby={roleId} onChange={() => {
+          const updated = character.copy();
+          updated.killed = !updated.killed;
+          update(updated);
+        }} />
+        <span>Killed</span>
+      </label>
+      {!killOnly && <label className="record-check">
+        <input type="checkbox" checked={character.finalVoteUsed} disabled={!character.killed} aria-describedby={roleId} onChange={() => {
+          const updated = character.copy();
+          updated.finalVoteUsed = !updated.finalVoteUsed;
+          update(updated);
+        }} />
+        <span>Final Vote</span>
       </label>}
-      <div style={{ fontSize: '11px',  alignSelf: 'center' }}><i>{props.note}</i></div>
+      {!killOnly && <label className="record-check">
+        <input type="checkbox" checked={character.sharedWithVillainIfUnused} disabled={!!(character.player || character.isEvil)} aria-describedby={roleId} onChange={() => {
+          const updated = character.copy();
+          updated.sharedWithVillainIfUnused = !updated.sharedWithVillainIfUnused;
+          update(updated);
+        }} />
+        <span>Share Unused</span>
+      </label>}
+      {note && <div className={`outcome-note${killDisabled ? ' is-protected' : ''}`}>{note}</div>}
     </div>
   );
-}
+};
