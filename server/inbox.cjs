@@ -1,0 +1,71 @@
+const { randomUUID } = require('node:crypto');
+
+function addMessage(room, inbox, details, time) {
+  inbox.push({ id: randomUUID(), phase: room.phase, turn: room.turn, sentAt: time, ...details });
+}
+
+function messageGroups(actions) {
+  const groups = new Map();
+  for (const action of actions) {
+    if (!groups.has(action.group)) groups.set(action.group, []);
+    groups.get(action.group).push(action);
+  }
+  return groups;
+}
+
+function sameActions(first, second) {
+  return first.length === second.length && first.every(action => second.some(other => other.id === action.id));
+}
+
+function syncInbox(room, seat, entry, previousRole, time) {
+  if (!seat.approved) return seat;
+  const inbox = [...seat.inbox];
+  const role = entry?.role || null;
+  if (role && role !== previousRole) addMessage(room, inbox, { kind: 'role', role, messages: [] }, time);
+
+  const groups = messageGroups(entry?.actions || []);
+  const delivered = new Set(inbox.filter(message => message.turn === room.turn && message.kind !== 'note').flatMap(message => message.messages));
+  const messages = [...new Set(entry?.messages)].filter(message => !delivered.has(message));
+  const answers = new Map(room.answers.filter(answer => answer.seatId === seat.id && answer.turn === room.turn)
+    .map(answer => [answer.action, answer.value]));
+  for (const [index, message] of inbox.entries()) {
+    if (message.kind !== 'choice' || message.response) continue;
+    const group = message.actions[0].group;
+    const current = message.turn === room.turn && groups.get(group);
+    if (current && sameActions(current, message.actions)) {
+      inbox[index] = { ...message, actions: current };
+      groups.delete(group);
+    } else {
+      inbox[index] = { ...message, response: { kind: 'closed', at: time } };
+    }
+  }
+  for (const actions of groups.values()) {
+    const answered = actions.every(action => answers.has(action.id));
+    if (answered && inbox.some(message => message.kind === 'choice' && message.turn === room.turn &&
+      message.response?.kind === 'answered' && sameActions(message.actions, actions))) continue;
+    const response = answered ? { response: { kind: 'answered', at: null, values: answerLabels(actions, answers) } } : {};
+    addMessage(room, inbox, { kind: 'choice', messages: messages.splice(0), actions, ...response }, time);
+  }
+  if (messages.length) addMessage(room, inbox, { kind: 'info', messages }, time);
+  return { ...seat, inbox };
+}
+
+function answerLabels(actions, answers) {
+  return actions.map(action => ({ label: action.label, value: action.options.find(option => option.value === answers.get(action.id))?.label || answers.get(action.id) }));
+}
+
+function importInbox(room, seat, entry) {
+  const { history = [], ...player } = seat;
+  const inbox = [];
+  for (const record of history) {
+    const note = record.phase === 'GM note';
+    const phase = history.find(item => item.turn === record.turn && item.phase !== 'GM note')?.phase;
+    addMessage(record, inbox, {
+      phase: note ? (record.turn === room.turn ? room.phase : phase ?? null) : record.phase,
+      kind: note ? 'note' : 'info', messages: record.messages, response: { kind: 'archived', at: null },
+    }, null);
+  }
+  return syncInbox(room, { ...player, inbox }, entry, null, null);
+}
+
+module.exports = { addMessage, answerLabels, importInbox, syncInbox };

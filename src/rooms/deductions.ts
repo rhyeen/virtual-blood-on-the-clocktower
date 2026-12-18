@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { roleDescription, roleReference } from './reference';
+
+export const confidenceLevels = [
+  { value: '???', label: 'Very unsure' }, { value: '??', label: 'Unsure' },
+  { value: '?', label: 'Fairly sure' }, { value: '!', label: 'Certain' },
+] as const;
+
+export type Confidence = typeof confidenceLevels[number]['value'];
+export const presenceLabels = { in: 'In Game', out: 'Out of Game' } as const;
+type Presence = { status: keyof typeof presenceLabels; confidence: Confidence };
+type Assignment = { status: 'assigned'; player: string; confidence: Confidence };
+export type RoleGuess = Presence | Assignment;
+export type Guesses = Partial<Record<string, RoleGuess>>;
+export type SavedEntry = { id: string; title: string; text: string; at?: string };
+export type PlayerEntries = {
+  draftFor: (id: string) => string;
+  saveDraft: (id: string, title: string, text: string) => void;
+  remember: (entries: SavedEntry[], discardDrafts?: string[]) => void;
+};
+type Deductions = { guesses: Guesses; hideExcluded: boolean; notes: Partial<Record<string, string>>; drafts: SavedEntry[]; sent: SavedEntry[] };
+export type ChangeGuess = (role: string, next?: RoleGuess) => void;
+
+const initial: Deductions = { guesses: {}, hideExcluded: false, notes: {}, drafts: [], sent: [] };
+const defaultConfidence = confidenceLevels[0].value;
+export const playerKey = (name: string) => name.trim().toLowerCase();
+const noteKey = (name: string) => `player:${playerKey(name)}`;
+export const traitNames = Object.keys(roleReference.find(group => group.title === 'Traits')!.roles);
+export const hiddenTraits = ['Drunk'];
+
+export function playerAssignments(guesses: Guesses, player: string) {
+  const name = playerKey(player);
+  return Object.entries(guesses).flatMap(([role, guess]) =>
+    guess?.status === 'assigned' && playerKey(guess.player) === name ? [{ role, guess }] : []);
+}
+
+export function canAssignTo(role: string, player: string, ownName?: string) {
+  return !ownName || playerKey(player) !== playerKey(ownName) || hiddenTraits.includes(role);
+}
+
+function readGuess(value: unknown): RoleGuess | undefined {
+  if (!value || typeof value !== 'object' || !('status' in value)) return;
+  const confidence = confidenceLevels.find(level => 'confidence' in value && level.value === value.confidence)?.value ?? defaultConfidence;
+  if (value.status === 'in' || value.status === 'out') return { status: value.status, confidence };
+  if (value.status === 'assigned' && 'player' in value && typeof value.player === 'string' && playerKey(value.player)) {
+    return { status: 'assigned', player: value.player, confidence };
+  }
+}
+
+function readEntries(value: unknown): SavedEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(item => item && typeof item.id === 'string' && typeof item.title === 'string' && typeof item.text === 'string');
+}
+
+function read(key?: string): Deductions | undefined {
+  if (!key) return undefined;
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || 'null');
+    if (!stored) return undefined;
+    const guesses: Guesses = {};
+    for (const [role, value] of Object.entries(stored.guesses ?? {})) {
+      const guess = readGuess(value);
+      if (roleDescription(role) && guess) guesses[role] = guess;
+    }
+    const notes = Object.fromEntries(Object.entries(stored.notes ?? {}).filter((entry): entry is [string, string] =>
+      entry[0].startsWith('player:') && typeof entry[1] === 'string'));
+    return { guesses, hideExcluded: stored.hideExcluded === true, notes, drafts: readEntries(stored.drafts), sent: readEntries(stored.sent) };
+  } catch {
+    return undefined;
+  }
+}
+
+export function assignPlayer(player: string, previous?: RoleGuess): Assignment {
+  const confidence = previous?.status === 'assigned' && playerKey(previous.player) === playerKey(player) ? previous.confidence : defaultConfidence;
+  return { status: 'assigned', player, confidence };
+}
+
+export function guessPresence(status: Presence['status']): Presence {
+  return { status, confidence: defaultConfidence };
+}
+
+export function useDeductions(room: string, player?: string, name?: string) {
+  const legacyKey = player ? `clocktower:${room}:${player}:deductions` : undefined;
+  // The name stays the same when a phone reconnects as a new seat.
+  const key = player && name ? `clocktower:${room}:player:${playerKey(name)}:deductions` : legacyKey;
+  const persisted = useMemo(() => read(key) ?? read(legacyKey) ?? initial, [key, legacyKey]);
+  const [current, setCurrent] = useState<{ key: string; data: Deductions }>();
+  const unavailable = useRef<string>();
+  const data = current && current.key === key ? current.data : persisted;
+
+  useEffect(() => {
+    if (!key) return;
+    if (legacyKey !== key && !read(key)) {
+      const legacy = read(legacyKey);
+      if (legacy) {
+        try {
+          localStorage.setItem(key, JSON.stringify(legacy));
+        } catch {
+          unavailable.current = key;
+        }
+      }
+    }
+    const refresh = (event: StorageEvent) => {
+      if (event.key === key || event.key === null) setCurrent({ key, data: read(key) ?? initial });
+    };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
+  }, [key, legacyKey]);
+
+  const update = useCallback((change: (previous: Deductions) => Deductions) => {
+    if (!key) return;
+    const previous = (unavailable.current === key ? undefined : read(key)) ?? data;
+    const next = change(previous);
+    if (next === previous) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+      unavailable.current = undefined;
+    } catch {
+      // Keep the edits in memory when browser storage is unavailable.
+      unavailable.current = key;
+    }
+    setCurrent({ key, data: next });
+  }, [data, key]);
+
+  const changeGuess: ChangeGuess = (role, next) => update(previous => {
+    const guesses = { ...previous.guesses };
+    if (next?.status === 'assigned' && !traitNames.includes(role)) {
+      for (const [other, guess] of Object.entries(guesses)) {
+        if (other !== role && !traitNames.includes(other) && guess?.status === 'assigned' && playerKey(guess.player) === playerKey(next.player)) {
+          guesses[other] = guessPresence('in');
+        }
+      }
+    }
+    if (next) guesses[role] = next;
+    else delete guesses[role];
+    return { ...previous, guesses };
+  });
+
+  const setNote = (name: string, text: string) => update(previous => {
+    const entry = noteKey(name);
+    const notes = { ...previous.notes };
+    if (text) notes[entry] = text;
+    else delete notes[entry];
+    return { ...previous, notes };
+  });
+
+  const saveDraft: PlayerEntries['saveDraft'] = (id, title, text) => update(previous => {
+    const rest = previous.drafts.filter(entry => entry.id !== id);
+    return { ...previous, drafts: text ? [...rest, { id, title, text }] : rest };
+  });
+  const remember: PlayerEntries['remember'] = useCallback((entries, discardDrafts = []) => update(previous => {
+    const seen = new Set(previous.sent.map(entry => entry.id));
+    const newEntries = entries.filter(entry => !seen.has(entry.id));
+    if (!newEntries.length && !discardDrafts.length) return previous;
+    return { ...previous, sent: [...previous.sent, ...newEntries],
+      drafts: previous.drafts.filter(entry => !discardDrafts.includes(entry.id)) };
+  }), [update]);
+
+  return { ...data, ready: !!key, changeGuess, setHideExcluded: (hideExcluded: boolean) => update(previous => ({ ...previous, hideExcluded })),
+    noteFor: (name: string) => data.notes[noteKey(name)] ?? '', setNote, savedOnDevice: unavailable.current !== key,
+    draftFor: (id: string) => data.drafts.find(entry => entry.id === id)?.text ?? '', saveDraft, remember };
+}

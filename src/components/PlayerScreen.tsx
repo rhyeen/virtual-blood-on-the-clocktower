@@ -1,18 +1,23 @@
 import { FunctionComponent, useState } from 'react';
 import { Character, characterGroups, Trait } from '../entities/characters';
+import { Seat } from '../rooms/api';
 import { CharacterRecord } from './CharacterRecord';
+import { playerNameKey } from './PlayerAssignment';
 import { TraitRecord } from './TraitRecord';
 
 interface Props {
   characters: Character[];
   traits: Trait[];
+  seats?: Seat[];
   updateCharacter: (index: number, character: Character) => void;
 }
 
-export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, updateCharacter }) => {
+export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, updateCharacter, seats }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'assigned' | 'unused'>('all');
   const [editingIndex, setEditingIndex] = useState<number>();
+  const showShareUnused = !seats;
+  const assignedNames = seats ? new Set(characters.flatMap(character => character.player ? [playerNameKey(character.player)] : [])) : undefined;
   const search = query.trim().toLocaleLowerCase();
   const visible = characters.map((character, index) => ({ character, index })).filter(({ character, index }) => {
     if (index === editingIndex) return true;
@@ -22,11 +27,11 @@ export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, upd
   });
 
   return (
-    <section className="panel roster" aria-labelledby="roster-title">
+    <section className="panel roster" aria-labelledby="roster-title" data-share-unused={showShareUnused}>
       <div className="panel-heading roster-heading">
         <div>
           <h2 id="roster-title">Characters</h2>
-          <p>Assign players, mark deaths, and choose three unused bluff roles.</p>
+          <p>{seats ? 'Assign roles using the names players entered when they joined.' : 'Assign players, mark deaths, and choose three unused bluff roles.'}</p>
         </div>
         <input className="search-input" aria-label="Find a role or player" type="search" placeholder="Find a role or player" value={query} onChange={e => setQuery(e.target.value)} />
       </div>
@@ -39,7 +44,7 @@ export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, upd
         <span>{visible.length} of {characters.length} roles</span>
       </div>
       <div className="roster-columns" aria-hidden="true">
-        <span>Draw</span><span>Character</span><span>Player</span><span>Killed</span><span>Final vote</span><span>Share unused</span>
+        <span>Draw</span><span>Character</span><span>Player</span><span>Killed</span><span>Final vote</span>{showShareUnused && <span>Share unused</span>}
       </div>
       {characterGroups.map(({ type, label }) => {
         const rows = visible.filter(({ character }) => character.type === type);
@@ -49,8 +54,11 @@ export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, upd
             <h3><span className="alignment-dot" aria-hidden="true" />{label}<span className="group-count">{rows.length}</span></h3>
             {rows.map(({ character, index }) => (
               <CharacterRecord key={index} character={character} update={updated => updateCharacter(index, updated)}
+                seats={seats}
+                assignedNames={assignedNames}
+                showShareUnused={showShareUnused}
                 onPlayerFocusChange={focused => setEditingIndex(current => focused ? index : current === index ? undefined : current)}
-                traits={character.player ? traits.filter(trait => trait.player === character.player).map(trait => trait.role) : []} />
+                traits={character.player ? traits.filter(trait => trait.player && playerNameKey(trait.player) === playerNameKey(character.player!)).map(trait => trait.role) : []} />
             ))}
           </section>
         );
@@ -60,12 +68,12 @@ export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, upd
   );
 };
 
-export const TraitPanel: FunctionComponent<{ traits: Trait[]; updateTrait: (index: number, trait: Trait) => void }> = ({ traits, updateTrait }) => (
+export const TraitPanel: FunctionComponent<{ traits: Trait[]; seats?: Seat[]; updateTrait: (index: number, trait: Trait) => void }> = ({ traits, seats, updateTrait }) => (
   <section className="panel traits" aria-labelledby="traits-title">
     <div className="panel-heading">
       <div><h2 id="traits-title">Traits</h2><p>Assign traits to players by name.</p></div>
       <span className="panel-count" aria-label={`${traits.filter(trait => trait.player).length} assigned traits`}>{traits.filter(trait => trait.player).length}/{traits.length}</span>
     </div>
-    {traits.map((trait, index) => <TraitRecord key={index} trait={trait} update={updated => updateTrait(index, updated)} />)}
+    {traits.map((trait, index) => <TraitRecord key={index} trait={trait} seats={seats} update={updated => updateTrait(index, updated)} />)}
   </section>
 );

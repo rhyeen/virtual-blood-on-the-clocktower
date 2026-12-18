@@ -1,9 +1,18 @@
-import { FunctionComponent, ReactElement, useEffect, useState } from 'react';
+import { FunctionComponent, ReactElement, useCallback, useEffect, useRef, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
-import { parseGameSave } from '../utils/gameSave';
+import { Credentials, GamePhase, GmRoom, Phase, phaseTitle, roomPath, roomRequest, Seat } from '../rooms/api';
+import { PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
+import { StorytellerMessages } from '../rooms/DirectMessages';
+import { CreateRoom, GmRoomPanel } from '../rooms/GmControls';
+import { PhaseIndicator } from '../rooms/PhaseIndicator';
+import { PromptQueue } from '../rooms/PromptQueue';
+import { useRoomPublisher } from '../rooms/useRoom';
+import { localGameKey, parseGameSave } from '../utils/gameSave';
 import { shuffleNumberRange } from '../utils/shuffle';
 import { AtNightScreen } from './AtNightScreen';
+import { BluffRoles, MAX_BLUFF_ROLES } from './BluffRoles';
 import { PlayerScreen, TraitPanel } from './PlayerScreen';
+import { playerNameKey } from './PlayerAssignment';
 import { StartGameScreen } from './StartGameScreen';
 import { PlayerReference, RoleBalance } from './WorkspaceDetails';
 
@@ -51,7 +60,9 @@ const phases = {
 
 type PlayerUndef = string | undefined;
 
-export const Game: FunctionComponent = (): ReactElement => {
+type OnlineGame = { credentials: Credentials; initial: GmRoom; room: GmRoom; connectionError?: string };
+
+export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): ReactElement => {
   const [ characters, setCharacters ] = useState([] as Character[]);
   const [ traits, setTraits ] = useState([] as Trait[]);
   const [ screen, setScreen ] = useState('players' as Screen);
@@ -74,20 +85,39 @@ export const Game: FunctionComponent = (): ReactElement => {
   const [ vampireSpawnChoice, setVampireSpawnChoice ] = useState<PlayerUndef>(undefined);
   const [ vampireChoice, setVampireChoice ] = useState<PlayerUndef>(undefined);
   const [ assassinChoice, setAssassinChoice ] = useState<PlayerUndef>(undefined);
+  const [ ravenkeeperChoice, setRavenkeeperChoice ] = useState<PlayerUndef>();
   const [ bedmakerChoices, setBedmakerChoices ] = useState<[PlayerUndef, PlayerUndef]>([undefined, undefined]);
   const [ assassinUsed, setAssassinUsed ] = useState(false);
   const [ heroUsed, setHeroUsed ] = useState(false);
-  const [ jsonGameState, setJsonGameState ] = useState('');
-  const [ saveStatus, setSaveStatus ] = useState<{ text: string; error?: boolean; nearSaveButton?: boolean }>();
+  const [restoreError, setRestoreError] = useState('');
+  const [localSaveError, setLocalSaveError] = useState('');
+  const [localSnapshot] = useState(() => {
+    if (online) return null;
+    try { return localStorage.getItem(localGameKey); } catch { return null; }
+  });
+
+  const [createRoom, setCreateRoom] = useState(false);
+  const [messagePanel, setMessagePanel] = useState<{ recipient?: string }>();
+  const [removingPlayer, setRemovingPlayer] = useState<Seat>();
+  const [wideRoster, setWideRoster] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [live, setLive] = useState<GamePhase>(() => ({ phase: online?.initial.phase ?? 'lobby', turn: online?.initial.turn ?? 0 }));
+  const [promptProgress, setPromptProgress] = useState<PromptProgress>(() => ({
+    turn: online?.initial.turn ?? 0, sent: [], skipped: [],
+    legacy: online?.initial.phase === 'opening' || online?.initial.phase === 'night',
+  }));
+  const [manualReply, setManualReply] = useState<string>();
+  const [liveDelivery, setLiveDelivery] = useState<{ turn: number; steps: PromptStep[] }>({ turn: -1, steps: [] });
+  const seenAnswers = useRef(new Set<string>());
+  const receiveDelivery = useCallback((turn: number, steps: PromptStep[]) => setLiveDelivery({ turn, steps }), []);
 
   useEffect(() => {
-    const includedCharacters = allCharacters.filter(character => character.includeInGame).map(character => character.copy());
-    const includedTraits = allTraits.filter(trait => trait.includeInGame).map(trait => trait.copy());
-    const randomRange = shuffleNumberRange(1, includedCharacters.length + includedTraits.length);
-    includedCharacters.forEach((character, index) => character.randomNumber = randomRange[index]);
-    includedTraits.forEach((trait, index) => trait.randomNumber = randomRange[index + includedCharacters.length]);
-    setCharacters(includedCharacters);
-    setTraits(includedTraits);
+    const media = window.matchMedia?.('(min-width: 1320px)');
+    if (!media) return;
+    const update = () => setWideRoster(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
   }, []);
 
   const updateCharacter = (index: number, character: Character) => {
@@ -98,11 +128,22 @@ export const Game: FunctionComponent = (): ReactElement => {
     const clearPlayer = (name: PlayerUndef) => name === previousName ? undefined : name;
     [setInvestigatorChoice, setGrandParentChoice, setFortuneTellerRegisterChoice, setExecutedToday,
       setDrunkFromBardChoice, setPoisonerChoice, setSpyChoice, setHeroChoice, setClericChoice, setMadMagicianChoice,
-      setGrimReaperChoice, setVampireSpawnChoice, setVampireChoice, setAssassinChoice,
+      setGrimReaperChoice, setVampireSpawnChoice, setVampireChoice, setAssassinChoice, setRavenkeeperChoice,
     ].forEach(setChoice => setChoice(clearPlayer));
     [setGossipmongerChoices, setMedicineDoctorChoices, setTownguardChoices, setBardChoices,
       setFortuneTellerChoices, setBedmakerChoices,
     ].forEach(setChoice => setChoice(([first, second]) => [clearPlayer(first), clearPlayer(second)]));
+  };
+
+  const updateBluff = (index: number, selected: boolean) => {
+    setCharacters(current => {
+      const character = current[index];
+      if (!character?.unused || !character.isGood || character.sharedWithVillainIfUnused === selected) return current;
+      if (selected && current.filter(entry => entry.unused && entry.isGood && entry.sharedWithVillainIfUnused).length >= MAX_BLUFF_ROLES) return current;
+      const updated = character.copy();
+      updated.sharedWithVillainIfUnused = selected;
+      return current.map((entry, i) => i === index ? updated : entry);
+    });
   };
 
   const updateCharacterWithoutIndex = (character: Character) => {
@@ -114,8 +155,33 @@ export const Game: FunctionComponent = (): ReactElement => {
     setTraits(current => current.map((entry, i) => i === index ? trait : entry));
   };
 
-  const saveGame = () => {
-    setJsonGameState(JSON.stringify({
+  const removePlayer = (seat: Seat) => {
+    const matches = (name?: string) => !!name && playerNameKey(name) === playerNameKey(seat.name);
+    const index = characters.findIndex(character => matches(character.player));
+    if (index !== -1) {
+      const unassigned = characters[index].copy();
+      unassigned.player = undefined;
+      unassigned.killed = false;
+      unassigned.finalVoteUsed = false;
+      updateCharacter(index, unassigned);
+    }
+    setTraits(current => current.map(trait => {
+      if (!matches(trait.player)) return trait;
+      const unassigned = trait.copy();
+      unassigned.player = undefined;
+      return unassigned;
+    }));
+    setPromptProgress(current => current.deadAtStart ? { ...current, deadAtStart: current.deadAtStart.filter(name => !matches(name)) } : current);
+    if (index !== -1 && manualReply === JSON.stringify([characters[index].role, characters[index].player])) setManualReply(undefined);
+    setRemovingPlayer(seat);
+  };
+
+  const seats = online?.room.seats;
+  useEffect(() => {
+    if (removingPlayer && seats && !seats.some(seat => seat.id === removingPlayer.id)) setRemovingPlayer(undefined);
+  }, [removingPlayer, seats]);
+
+  const snapshot = JSON.stringify({
       characters: characters.map(c => c.json()),
       traits: traits.map(t => t.json()),
       gossipmongerChoices,
@@ -140,18 +206,11 @@ export const Game: FunctionComponent = (): ReactElement => {
       bedmakerChoices,
       assassinUsed,
       heroUsed,
-    }));
-    setSaveStatus({ text: 'Snapshot ready in Game snapshot.', nearSaveButton: true });
-  };
+      ravenkeeperChoice,
+      promptProgress: online ? promptProgress : undefined,
+  });
 
-  const loadGame = () => {
-    let json;
-    try {
-      json = parseGameSave(jsonGameState);
-    } catch (error) {
-      setSaveStatus({ text: error instanceof Error ? error.message : 'Unable to load this save.', error: true });
-      return;
-    }
+  const restore = useCallback((json: ReturnType<typeof parseGameSave>) => {
     setCharacters(json.characters);
     setTraits(json.traits);
     setGossipmongerChoices(json.gossipmongerChoices);
@@ -176,45 +235,145 @@ export const Game: FunctionComponent = (): ReactElement => {
     setBedmakerChoices(json.bedmakerChoices);
     setAssassinUsed(json.assassinUsed);
     setHeroUsed(json.heroUsed);
-    setSaveStatus({ text: 'Game loaded.' });
-  };
+    setRavenkeeperChoice(json.ravenkeeperChoice);
+    if (json.promptProgress) setPromptProgress(json.promptProgress);
+  }, []);
 
-  const copySave = async () => {
-    try {
-      await navigator.clipboard.writeText(jsonGameState);
-      setSaveStatus({ text: 'Snapshot copied.' });
-    } catch {
-      setSaveStatus({ text: 'Select the snapshot text to copy it manually.', error: true });
+  const offline = !online;
+  const initialSnapshot = offline ? localSnapshot : online.initial.snapshot;
+  useEffect(() => {
+    if (initialSnapshot !== null) {
+      try {
+        restore(parseGameSave(initialSnapshot));
+        setReady(true);
+        return;
+      } catch (error) {
+        setRestoreError(error instanceof Error ? error.message : 'Unable to restore the game.');
+        if (!offline) return;
+      }
     }
-  };
+    const includedCharacters = allCharacters.filter(character => character.includeInGame).map(character => character.copy());
+    const includedTraits = allTraits.filter(trait => trait.includeInGame).map(trait => trait.copy());
+    const randomRange = shuffleNumberRange(1, includedCharacters.length + includedTraits.length);
+    includedCharacters.forEach((character, index) => character.randomNumber = randomRange[index]);
+    includedTraits.forEach((trait, index) => trait.randomNumber = randomRange[index + includedCharacters.length]);
+    setCharacters(includedCharacters);
+    setTraits(includedTraits);
+    setReady(true);
+  }, [initialSnapshot, offline, restore]);
 
-  const players = characters.filter(character => character.player);
+  useEffect(() => {
+    if (!offline || !ready) return;
+    try {
+      localStorage.setItem(localGameKey, snapshot);
+      setLocalSaveError('');
+    } catch {
+      setLocalSaveError('This browser could not save the local game.');
+    }
+  }, [offline, ready, snapshot]);
+
+  const remoteAnswers = online?.room.answers;
+  useEffect(() => {
+    if (!ready || !remoteAnswers?.length) return;
+    const single = {
+      poisoner: setPoisonerChoice, spy: setSpyChoice, assassin: setAssassinChoice, hero: setHeroChoice,
+      cleric: setClericChoice, magician: setMadMagicianChoice, reaper: setGrimReaperChoice,
+      vampire: setVampireChoice, spawn: setVampireSpawnChoice, ravenkeeper: setRavenkeeperChoice,
+    };
+    const pairs = {
+      gossipmonger: setGossipmongerChoices, townguard: setTownguardChoices, bard: setBardChoices,
+      fortune: setFortuneTellerChoices, bedmaker: setBedmakerChoices,
+    };
+    for (const answer of remoteAnswers) {
+      const key = JSON.stringify([answer.turn, answer.name, answer.action, answer.value]);
+      if (answer.turn !== live.turn || seenAnswers.current.has(key)) continue;
+      const target = characters.find(character => character.player?.trim().toLowerCase() === answer.value.toLowerCase());
+      if (!target?.player) continue;
+      const value = target.player;
+      const setter = single[answer.action as keyof typeof single];
+      if (setter) setter(value);
+      else {
+        const [group, index] = answer.action.split('-');
+        const setPair = pairs[group as keyof typeof pairs];
+        if (setPair && (index === '0' || index === '1')) setPair(([first, second]) => index === '0' ? [value, second] : [first, value]);
+      }
+      seenAnswers.current.add(key);
+    }
+  }, [characters, live.turn, ready, remoteAnswers]);
+
+  const players = characters.filter(character => character.player?.trim());
+  const roster = players.map(character => ({ name: character.player!.trim(), killed: character.killed, finalVoteUsed: character.finalVoteUsed }));
+  const publishingPhase = live.phase === 'opening' || live.phase === 'night';
+  const queueReady = liveDelivery.turn === live.turn;
+  const steps = publishingPhase && queueReady ? liveDelivery.steps : [];
+  const progress: PromptProgress = promptProgress.turn === live.turn ? promptProgress : { turn: live.turn, sent: [], skipped: [] };
+  const entries = releasedDelivery(steps, progress);
+  const delivery = players.map(character => {
+    const entry = entries.find(item => item.name === character.player);
+    return { name: character.player!, role: character.role, messages: entry?.messages ?? [], actions: manualReply ? [] : entry?.actions ?? [] };
+  });
+  const revision = online?.initial.revision ?? 0;
+  const synced = useRoomPublisher(online?.credentials, revision, online && ready && (!publishingPhase || queueReady)
+    ? { ...live, snapshot, roster, delivery, removeSeat: removingPlayer?.id } : undefined, !!initialSnapshot);
+  const connectedNames = seats?.filter(seat => seat.approved).map(seat => seat.name);
+  const sendPrompt = online ? async (name: string, message: string) => {
+    const seat = seats?.find(player => player.approved && playerNameKey(player.name) === playerNameKey(name));
+    if (!seat) throw new Error('Approve this phone in Game room before sending.');
+    await roomRequest(`/${online.credentials.id}/note`, online.credentials.token, { id: seat.id, message });
+  } : undefined;
+  const deliveryProps = { turn: live.turn, onDelivery: receiveDelivery, connectedNames, sendToPhone: sendPrompt, progress, manualReply };
+  const currentStep = steps.find(step => step.id === progress.current && !progress.skipped.includes(step.id));
+  const nextStep = progress.legacy ? undefined : steps.find(step => !progress.sent.includes(step.id) && !progress.skipped.includes(step.id));
+  const phoneConnected = currentStep && connectedNames?.some(name => playerNameKey(name) === playerNameKey(currentStep.player));
+  const waitingFor = currentStep?.needsReply
+    ? currentStep.blocked || (phoneConnected && manualReply !== currentStep.id ? `Waiting for ${currentStep.player} to reply on their phone.` : `Record ${currentStep.player}’s reply in the action panel.`)
+    : currentStep?.gmWait;
+  const canFinish = synced.settled && queueReady && !waitingFor && !nextStep;
+  const changePhase = (phase: Phase) => {
+    const turn = live.turn + 1;
+    const deadAtStart = phase === 'night' ? roster.filter(player => player.killed).map(player => player.name) : undefined;
+    setLive({ phase, turn });
+    setPromptProgress({ turn, sent: [], skipped: [], deadAtStart });
+    setManualReply(undefined);
+    seenAnswers.current.clear();
+  };
+  const sendNext = () => {
+    if (!nextStep || nextStep.blocked || waitingFor || !synced.settled) return;
+    setPromptProgress({ ...progress, current: nextStep.id, sent: [...progress.sent, nextStep.id] });
+    setManualReply(undefined);
+  };
+  const skipStep = (step: PromptStep) => {
+    if (!step.blocked || !synced.settled) return;
+    setPromptProgress({ ...progress, current: progress.current === step.id ? undefined : progress.current, skipped: [...progress.skipped, step.id] });
+    setManualReply(undefined);
+  };
+  const targetPhase = screen === 'startGame' ? 'opening' : 'night';
+  const split = wideRoster && screen !== 'players';
   const dead = players.filter(character => character.killed).length;
-  const bluffs = characters.filter(character => character.unused && character.sharedWithVillainIfUnused).length;
+  const bluffChoices = characters.map((character, index) => ({ character, index })).filter(({ character }) => character.unused && character.isGood);
+  const bluffRoles = bluffChoices.filter(({ character }) => character.sharedWithVillainIfUnused).map(({ character }) => character);
+  const villainPlayer = players.find(character => character.type === 'villain')?.player;
+  const phaseHint = live.phase === targetPhase
+    ? 'Send each prompt in order. Replies and results sync while you work through the phase.'
+    : publishingPhase
+      ? 'Finish the current phase before beginning the next one.'
+      : !players.length
+        ? 'Assign a role to at least one player in the roster.'
+        : targetPhase === 'opening'
+          ? 'Begin opening to prepare clues, role messages, and bluffs for delivery.'
+          : 'Begin night to prepare the ordered actions for delivery.';
   const sidebar = (
     <>
+      {online && <GmRoomPanel auth={online.credentials} room={online.room} phase={live.phase} error={synced.error || online.connectionError}
+        connected={synced.connected} removing={removingPlayer} onRemove={removePlayer} onMessage={seat => setMessagePanel({ recipient: seat.id })} />}
       {screen === 'players'
-        ? <><TraitPanel traits={traits} updateTrait={updateTrait} /><RoleBalance players={players} /></>
+        ? <><TraitPanel traits={traits} seats={seats} updateTrait={updateTrait} /><RoleBalance players={players} /></>
         : <PlayerReference players={players} traits={traits} />}
-      <section className="panel session-panel" aria-labelledby="session-title">
-        <div className="panel-heading"><div><h2 id="session-title">Game snapshot</h2><p>Save a copy or paste JSON to resume a game.</p></div></div>
-        <div className="session-controls">
-          <textarea aria-label="Game snapshot JSON" placeholder="Paste a saved game here" rows={3} spellCheck={false} value={jsonGameState} onChange={(e) => {
-            setJsonGameState(e.target.value);
-            setSaveStatus(undefined);
-          }} />
-          <div className="session-buttons">
-            <button type="button" className="button" onClick={loadGame}>Load Game</button>
-            <button type="button" className="button" onClick={copySave} disabled={!jsonGameState.trim()}>Copy JSON</button>
-          </div>
-          {saveStatus && !saveStatus.nearSaveButton && <p className="save-feedback" role={saveStatus.error ? 'alert' : 'status'}>{saveStatus.text}</p>}
-        </div>
-      </section>
     </>
   );
 
   return (
-    <div className="game-shell">
+    <div className="game-shell" data-theme={online && live.phase === 'day' ? 'day' : undefined}>
       <aside className="navigation">
         <div className="wordmark"><span className="clock-mark" aria-hidden="true" /><div><strong>Clocktower</strong><span>Storyteller console</span></div></div>
         <nav className="phase-nav" aria-label="Game phases">
@@ -230,30 +389,55 @@ export const Game: FunctionComponent = (): ReactElement => {
         <div className="workspace-bar">
           <div className="breadcrumb"><span>Game</span><span aria-hidden="true">/</span><strong>{phases[screen].label}</strong></div>
           <div className="workspace-actions">
-            {saveStatus?.nearSaveButton && <p className="save-feedback" role="status">{saveStatus.text}</p>}
-            <button type="button" className="button button-accent" onClick={saveGame}>Save Game</button>
+            {online && <PhaseIndicator phase={live.phase} />}
+            {online && <button className="button" type="button" onClick={() => setMessagePanel({})}>Private messages</button>}
+            {online ? <a className="button" href={roomPath(online.credentials.id)} target="_blank" rel="noreferrer">Player view</a>
+              : <button type="button" className="button" onClick={() => setCreateRoom(current => !current)}>Create online game</button>}
           </div>
         </div>
         <header className="workspace-hero">
           <div><h1>{phases[screen].title}</h1><p>{phases[screen].description}</p></div>
         </header>
+        {(restoreError || localSaveError) && <p className="gm-sync-status room-error" role="alert">{restoreError || localSaveError}</p>}
+        {online && !restoreError && (synced.error || online.connectionError ? <p className="gm-sync-status room-error" role="alert">{synced.error || online.connectionError}</p> :
+          <p className="gm-sync-status" role="status">{synced.settled ? 'Game room is up to date' : 'Syncing to the game room…'}</p>)}
         <dl className="game-stats" aria-label="Game status">
           <div><dt>Assigned players</dt><dd>{players.length}</dd></div>
           <div><dt>Alive</dt><dd className="stat-alive">{players.length - dead}</dd></div>
           <div><dt>Dead</dt><dd className="stat-dead">{dead}</dd></div>
-          <div><dt>Bluffs shared</dt><dd className="stat-bluffs">{bluffs}<span> / 3</span></dd></div>
+          <div><dt>Bluffs selected</dt><dd className="stat-bluffs">{bluffRoles.length}<span> / {MAX_BLUFF_ROLES}</span></dd></div>
         </dl>
-        <div className={screen === 'atNight' ? 'workspace-night' : 'workspace-grid'}>
+        {createRoom && <CreateRoom snapshot={snapshot} roster={roster} delivery={delivery} close={() => setCreateRoom(false)} />}
+        {online && screen !== 'players' && <section className="panel phase-broadcast" aria-label="Live game phase">
+          <div><strong>Live phase · {phaseTitle(live.phase)}</strong><p>{phaseHint}</p></div>
+          {live.phase !== targetPhase && <button type="button" className="button button-accent" onClick={() => changePhase(targetPhase)}
+            disabled={!synced.settled || !players.length || publishingPhase}>{targetPhase === 'opening' ? 'Begin opening' : 'Begin night'}</button>}
+          {live.phase === 'opening' && targetPhase === 'opening' && <button type="button" className="button" disabled={!canFinish} onClick={() => changePhase('day')}>Finish opening</button>}
+        </section>}
+        {online && screen !== 'players' && live.phase === targetPhase && queueReady && <PromptQueue
+          steps={steps} progress={progress} current={currentStep} next={nextStep} waitingFor={waitingFor} settled={synced.settled}
+          manualReply={!!currentStep && manualReply === currentStep.id}
+          onToggleReply={() => setManualReply(value => value === currentStep?.id ? undefined : currentStep?.id)}
+          onSend={sendNext} onSkip={skipStep} />}
+        <div className={split ? 'phase-split' : screen === 'atNight' ? 'workspace-night' : 'workspace-grid'}>
+          {split && <div className="split-roster"><PlayerScreen characters={characters} traits={traits} updateCharacter={updateCharacter} seats={seats} /></div>}
           {screen === 'players' &&
             <PlayerScreen
               characters={characters}
               traits={traits}
               updateCharacter={updateCharacter}
+              seats={seats}
             />
           }
-          {screen === 'startGame' &&
+          {(screen === 'startGame' || live.phase === 'opening') &&
+            <div hidden={screen !== 'startGame'} className="phase-view">
+            {screen === 'startGame' && <BluffRoles choices={bluffChoices} selectedCount={bluffRoles.length} villain={villainPlayer}
+              sharedRoom={!!online} openingLive={live.phase === 'opening'} onChange={updateBluff} />}
             <StartGameScreen
-              characters={characters.map(c => c.copy())}
+              characters={characters}
+              bluffRoles={bluffRoles}
+              sharedRoom={!!online}
+              delivery={live.phase === 'opening' ? deliveryProps : undefined}
               traits={traits}
               gossipmongerChoices={gossipmongerChoices}
               setGossipmongerChoices={setGossipmongerChoices}
@@ -267,13 +451,19 @@ export const Game: FunctionComponent = (): ReactElement => {
               setTownguardChoices={setTownguardChoices}
               fortuneTellerChoice={fortuneTellerRegisterChoice}
               setFortuneTellerChoice={setFortuneTellerRegisterChoice}
-            />
+            />{split && screen === 'startGame' && <aside className="workspace-side phase-tools" aria-label="Game details">{sidebar}</aside>}</div>
           }
-          {screen === 'atNight' &&
-            <AtNightScreen
+          {(screen === 'atNight' || live.phase === 'night') &&
+            <div hidden={screen !== 'atNight'} className="phase-view"><AtNightScreen
               characters={characters}
               traits={traits}
-              sidebar={sidebar}
+              sidebar={screen === 'atNight' ? sidebar : <></>}
+              sharedRoom={!!online}
+              delivery={live.phase === 'night' ? deliveryProps : undefined}
+              onFinishNight={live.phase === 'night' ? () => changePhase('day') : undefined}
+              finishDisabled={live.phase === 'night' && !canFinish}
+              ravenkeeperChoice={ravenkeeperChoice}
+              setRavenkeeperChoice={setRavenkeeperChoice}
               fortuneTellerRegisterChoice={fortuneTellerRegisterChoice}
               townguardChoices={townguardChoices}
               grandParentChoice={grandParentChoice}
@@ -310,11 +500,13 @@ export const Game: FunctionComponent = (): ReactElement => {
               bedmakerChoices={bedmakerChoices}
               setBedmakerChoices={setBedmakerChoices}
               updateCharacter={updateCharacterWithoutIndex}
-            />
+            /></div>
           }
-          {screen !== 'atNight' && <aside className="workspace-side" aria-label="Game details">{sidebar}</aside>}
+          {screen !== 'atNight' && !split && <aside className="workspace-side" aria-label="Game details">{sidebar}</aside>}
         </div>
       </main>
+      {online && messagePanel && <StorytellerMessages auth={online.credentials} gameMaster={online.room.gameMaster} seats={online.room.seats}
+        messages={online.room.directMessages || []} initialRecipient={messagePanel.recipient} close={() => setMessagePanel(undefined)} />}
     </div>
   );
 }

@@ -1,32 +1,25 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
+import { localGameKey } from './utils/gameSave';
 import { Character } from './entities/characters';
 import {
-  assignPlayers, choose, chooseFor, clickButton, loadGame, prompt, record, results, saveGame, shareUnused,
+  assignPlayers, choose, chooseFor, clickButton, prompt, record, results, savedGame, shareUnused,
 } from './testUtils/game';
+
+beforeEach(() => localStorage.removeItem(localGameKey));
 
 describe('gameplay and save regressions', () => {
   test.each([
     ['blank', ''],
     ['malformed', '{'],
     ['missing required fields', '{"characters":[]}'],
-  ])('rejects %s save data without a runtime error or loss of the current game', (_label, data) => {
+  ])('recovers from %s local game data and continues autosaving edits', (_label, data) => {
+    localStorage.setItem(localGameKey, data);
     render(<App />);
-    assignPlayers({ Oracle: 'Ollie' });
-    const errors: unknown[] = [];
-    const capture = (event: ErrorEvent) => {
-      errors.push(event.error);
-      event.preventDefault();
-    };
-    window.addEventListener('error', capture);
-    try {
-      loadGame(data);
-    } finally {
-      window.removeEventListener('error', capture);
-    }
-    expect(record('Oracle').getByRole('textbox')).toHaveValue('Ollie');
-    expect(errors.map(String)).toEqual([]);
     expect(screen.getByRole('alert')).toBeVisible();
+    assignPlayers({ Oracle: 'Ollie' });
+    expect(record('Oracle').getByRole('textbox')).toHaveValue('Ollie');
+    expect(JSON.parse(savedGame()).characters.find(({ role }: Character) => role === 'Oracle').player).toBe('Ollie');
   });
 
   test('keeps Night usable after a selected kill target is renamed on Players', () => {
@@ -137,11 +130,9 @@ describe('gameplay and save regressions', () => {
     chooseFor('Mad Magician', 'Hale');
     expect(results().getByText('Assassinated')).toBeVisible();
     clickButton('Reset Night Phase');
-    const saved = saveGame();
     unmount();
 
     render(<App />);
-    loadGame(saved);
     clickButton('Night');
     expect(screen.getByText(/Used abilities.*Assassin, Hero/)).toBeVisible();
     expect(screen.queryByRole('combobox', { name: 'Assassin target or skip' })).not.toBeInTheDocument();
@@ -158,15 +149,17 @@ describe('gameplay and save regressions', () => {
   });
 
   test('lets a minionless Vampire proceed from setup into the night', () => {
-    render(<App />);
+    const { unmount } = render(<App />);
     assignPlayers({ Oracle: 'Ollie', Gravekeeper: 'Gina' });
     shareUnused('Bedmaker', 'Hero', 'Grandparent');
-    const saved = JSON.parse(saveGame());
+    const saved = JSON.parse(savedGame());
     const vampire = new Character('Vampire', true, 'villain');
     vampire.player = 'Val';
     vampire.randomNumber = saved.characters.length + saved.traits.length + 1;
     saved.characters.push(vampire.json());
-    loadGame(JSON.stringify(saved));
+    unmount();
+    localStorage.setItem(localGameKey, JSON.stringify(saved));
+    render(<App />);
     clickButton('Start');
     expect(screen.getByText(/You are the Vampire. You do not start with any Minions/)).toBeVisible();
 

@@ -1,13 +1,16 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
+import { localGameKey } from './utils/gameSave';
 import { allCharacters, allTraits } from './components/Game';
 import {
-  assignPlayers, choose, chooseFor, clickButton, loadGame, prompt, record, results, saveGame, shareUnused,
+  assignPlayers, choose, chooseFor, clickButton, prompt, record, results, savedGame, shareUnused,
 } from './testUtils/game';
+
+beforeEach(() => localStorage.removeItem(localGameKey));
 
 test('deals every enabled character and trait its own number from one contiguous range', () => {
   render(<App />);
-  const { characters, traits } = JSON.parse(saveGame());
+  const { characters, traits } = JSON.parse(savedGame());
   expect(characters.map(({ role }: { role: string }) => role))
     .toEqual(allCharacters.filter(character => character.includeInGame).map(character => character.role));
   expect(traits.map(({ role }: { role: string }) => role))
@@ -135,12 +138,14 @@ test.each([
 });
 
 test('lets the storyteller correct a duplicate Bard selection loaded from an older save', () => {
-  render(<App />);
+  const { unmount } = render(<App />);
   assignPlayers({ Bard: 'Bea', Oracle: 'Ollie', Gravekeeper: 'Gina', 'Mad Magician': 'Morgan', Spy: 'Sam' });
-  const saved = JSON.parse(saveGame());
+  const saved = JSON.parse(savedGame());
   saved.bardChoices = ['Ollie', 'Ollie'];
   saved.drunkFromBardChoice = 'Ollie';
-  loadGame(JSON.stringify(saved));
+  unmount();
+  localStorage.setItem(localGameKey, JSON.stringify(saved));
+  render(<App />);
   clickButton('Night');
   expect(prompt('Bard').getAllByRole('combobox')).toHaveLength(2);
   expect(results().getByText('Must wait for bard')).toBeVisible();
@@ -164,7 +169,7 @@ test.each(['Assassin', 'Grim Reaper'])('%s can skip without an ambiguous self-ta
   expect(results().queryByText(/Must wait for|Killed by Villain|Assassinated/)).not.toBeInTheDocument();
 });
 
-test('restores a saved game into a fresh app, including opening choices and night state', () => {
+test('automatically restores opening choices and night state when the app reopens', () => {
   const { unmount } = render(<App />);
   assignPlayers({ Gravekeeper: 'Alice', 'Fortune Teller': 'Frank', Oracle: 'Ollie', Saint: 'Alice' });
   shareUnused('Bedmaker', 'Hero', 'Grandparent');
@@ -176,16 +181,16 @@ test('restores a saved game into a fresh app, including opening choices and nigh
   choose(screen.getAllByRole('combobox')[0], 'Alice');
   chooseFor('Fortune Teller', 'Ollie');
   chooseFor('Fortune Teller', 'Alice', 1);
-  const saved = saveGame();
+  const saved = savedGame();
   unmount();
 
   render(<App />);
-  loadGame(saved);
   expect(record('Gravekeeper').getByRole('textbox')).toHaveValue('Alice');
   expect(record('Gravekeeper').getByRole('checkbox', { name: 'Killed' })).toBeChecked();
   expect(record('Gravekeeper').getByRole('checkbox', { name: 'Final Vote' })).toBeChecked();
   expect(record('Saint').getByRole('textbox')).toHaveValue('Alice');
-  expect(JSON.parse(saveGame())).toEqual(JSON.parse(saved));
+  expect(screen.queryByRole('button', { name: 'Save Game' })).not.toBeInTheDocument();
+  expect(JSON.parse(savedGame())).toEqual(JSON.parse(saved));
   clickButton('Night');
   expect(screen.getByRole('heading', { name: /The Saint was executed/ })).toBeVisible();
   expect(prompt('Fortune Teller').getByText(/At least one .* register as a Villain/)).toBeVisible();

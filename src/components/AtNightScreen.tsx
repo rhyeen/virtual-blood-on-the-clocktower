@@ -1,5 +1,6 @@
 import React, { ChangeEvent, FunctionComponent, ReactElement, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
+import { buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptDelivery, promptKey } from '../rooms/delivery';
 import { hasDistinctPlayers } from '../utils/playerChoices';
 import { CharacterRecord } from './CharacterRecord';
 import { CopyFeedback, PromptCard } from './PromptCard';
@@ -11,11 +12,19 @@ type CharUndef = Character | undefined;
 
 const NULL = '_NULL';
 const SKIP = '~~~Skip~~~';
+const nightOrder = ['Evil Twin', 'Poisoner', 'Assassin', 'Bard', 'Spy', 'Gravekeeper', 'Fortune Teller',
+  'Hero', 'Cleric', 'Mad Magician', 'Grim Reaper', 'Vampire', 'Dreamer', 'Bedmaker', 'Ravenkeeper'];
 
 interface Props {
   characters: Character[];
   traits: Trait[];
   sidebar: ReactElement;
+  sharedRoom?: boolean;
+  delivery?: DeliveryProps;
+  onFinishNight?: () => void;
+  finishDisabled?: boolean;
+  ravenkeeperChoice?: string;
+  setRavenkeeperChoice: (player: PlayerUndef) => void;
   grandParentChoice: PlayerUndef;
   fortuneTellerRegisterChoice: PlayerUndef;
   townguardChoices: [PlayerUndef, PlayerUndef];
@@ -78,41 +87,46 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
 
   const playerCharacters = chs.filter(c => c.player);
   const players = playerCharacters.map(c => c.player || '');
+  const stepSkipped = (character?: Character | Trait) => !!character && !!props.delivery?.progress?.skipped.includes(promptKey(character));
   const minion = chs.find(c => c.type === 'minion' && c.player);
   const assassinSkipped = charUndef(props.assassinChoice)?.role === 'Assassin';
   const grimReaperSkipped = charUndef(props.grimReaperChoice)?.role === 'Grim Reaper';
   const villain = chs.find(c => c.type === 'villain' && c.player);
   const hero = chs.find(c => c.role === 'Hero' && c.player);
   const heroCanAct = !!hero && !hero.killed && !props.heroUsed;
+  const poisoner = chs.find(c => c.role === 'Poisoner' && c.player);
   const bard = chs.find(c => c.role === 'Bard' && c.player);
   const bardHasTargets = !!bard?.player && hasDistinctPlayers(props.bardChoices) && !props.bardChoices.includes(bard.player);
   const bardDrunkOptions = bardHasTargets ? props.bardChoices.filter(p => charUndef(p)?.isGood) : [];
   const bardDrunkChoice = props.drunkFromBardChoice;
   const bardHasDrunkChoice = !!bardDrunkChoice && (bardDrunkChoice === bard?.player || bardDrunkOptions.includes(bardDrunkChoice));
+  const poisonedPlayer = poisoner && !stepSkipped(poisoner) && !poisoner.isDrunk(trs) ? props.poisonerChoice : undefined;
+  const bardActive = bard && !stepSkipped(bard) && !bard.killed && !bard.isDrunk(trs) && bard.player !== poisonedPlayer;
 
   const isTempDrunk = (pl: PlayerUndef): boolean => {
     if (!pl) {
       return false;
     }
-    return pl === props.poisonerChoice || (!bard?.killed && pl === bardDrunkChoice && bardDrunkOptions.includes(pl));
+    return pl === poisonedPlayer || (!!bardActive && pl === bardDrunkChoice && bardDrunkOptions.includes(pl));
   };
 
   const heroStoppedVillain = (player: PlayerUndef) => !!player && player === props.heroChoice &&
-    !!hero && !props.heroUsed && !hero.isDrunk(trs) && !isTempDrunk(hero.player);
+    !!hero && !stepSkipped(hero) && !props.heroUsed && !hero.isDrunk(trs) && !isTempDrunk(hero.player);
   const heroResult = (player: PlayerUndef) => heroStoppedVillain(player)
-    ? <CopyText onCopy={copyText} text={`The Hero stopped you from murder tonight, but revealed themselves to be ${hero?.player}.`} />
+    ? <CopyText deliver="result" onCopy={copyText} text={`The Hero stopped you from murder tonight, but revealed themselves to be ${hero?.player}.`} />
     : undefined;
 
   const evilTwin = chs.find(c => c.role === 'Evil Twin' && c.player);
-  if (evilTwin && !evilTwin.killed && minion?.killed) {
+  const minionWasDead = minion?.player && (props.delivery?.progress?.deadAtStart?.includes(minion.player.trim()) ?? minion.killed);
+  if (evilTwin && !evilTwin.killed && minion && minionWasDead) {
     prompts.push([evilTwin, (
       <span>
-        <StorytellerText sendTo="Villain" text={`
+        {villain?.player && <CopyText deliver="prompt" recipient={villain.player} onCopy={copyText} text={`
         ${evilTwin.player} is the Evil Twin and 
         is taking on the role of your ${minion.role} Minion since they are dead.
-        `} />
+        `} />}
         <br /><br />
-        <StorytellerText sendTo="Evil Twin" text={`
+        <CopyText deliver="prompt" onCopy={copyText} text={`
         The Minion is dead!  The Villain, ${villain?.player}, 
         now knows that you are the Evil Twin
         and you will now have the same powers as the ${minion.role} Minion.
@@ -121,9 +135,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     ), undefined]);
   }
 
-  const poisoner = chs.find(c => c.role === 'Poisoner' && c.player);
   if (poisoner && !poisoner.killed) {
-    prompts.push([poisoner, <CopyText onCopy={copyText} text={`
+    prompts.push([poisoner, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of a player.
       Their ability malfunctions until the start of the next night.
     `} />, (
@@ -131,6 +144,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Poisoner target"
+          data-action="poisoner"
           value={props.poisonerChoice ?? NULL}
           onChange={(e) => props.setPoisonerChoice(selectPlayer(e))}
         >
@@ -141,7 +155,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForPoisoner = poisoner && !poisoner.killed && !props.poisonerChoice ? <StorytellerText text="Must wait for poisoner" /> : undefined;
+  const waitForPoisoner = poisoner && !stepSkipped(poisoner) && !poisoner.killed && !props.poisonerChoice ? <StorytellerText text="Must wait for poisoner" /> : undefined;
 
   const spy = chs.find(c => c.role === 'Spy' && c.player);
   if (spy && !spy.killed) {
@@ -153,7 +167,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
       }
       return ' and has the trait(s): ' + traits.map(t => t.role).join(', ');
     };
-    prompts.push([spy, <CopyText onCopy={copyText} text={`
+    prompts.push([spy, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of a player (other than yourself).
       You will learn their role.
     `} />, (
@@ -161,6 +175,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Spy target"
+          data-action="spy"
           value={spyTarget?.player ?? NULL}
           onChange={(e) => props.setSpyChoice(selectPlayer(e))}
         >
@@ -168,7 +183,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           {players.filter(p => p !== spy.player).map(p => <option value={p} key={p}>{p}</option>)}
         </select>
         {spyTarget &&
-          <div><CopyText onCopy={copyText} text={`${spyTarget.player} is the ${spyTarget.role}${getTraitsText()}`} /></div>
+          <div><CopyText deliver="result" onCopy={copyText} text={`${spyTarget.player} is the ${spyTarget.role}${getTraitsText()}`} /></div>
         }
       </div>
     )]);
@@ -177,9 +192,9 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   const assassin = chs.find(c => c.role === 'Assassin' && c.player);
   const assassinCanAct = !!assassin && !assassin.killed && !props.assassinUsed;
   const assassinTarget = charUndef(props.assassinChoice);
-  const assassination = assassin && !props.assassinUsed && !assassinSkipped ? assassinTarget?.player : undefined;
+  const assassination = assassin && !stepSkipped(assassin) && !props.assassinUsed && !assassinSkipped ? assassinTarget?.player : undefined;
   if (assassin && assassinCanAct) {
-    prompts.push([assassin, <CopyText onCopy={copyText} text={`
+    prompts.push([assassin, <CopyText deliver="prompt" onCopy={copyText} text={`
       If you wish to use your one-time ability, respond with the name of the 
       player you wish to kill (other than yourself).
       Otherwise, respond with "skip".
@@ -189,6 +204,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Assassin target or skip"
+          data-action="assassin"
           value={props.assassinChoice ?? NULL}
           onChange={(e) => props.setAssassinChoice(selectPlayer(e))}
         >
@@ -201,10 +217,10 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForAssassin = assassinCanAct && !assassinTarget ? <StorytellerText text="Must wait for assassin" /> : undefined;
+  const waitForAssassin = assassinCanAct && !stepSkipped(assassin) && !assassinTarget ? <StorytellerText text="Must wait for assassin" /> : undefined;
 
   if (bard && !bard.killed) {
-    prompts.push([bard, <CopyText onCopy={copyText} text={`
+    prompts.push([bard, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of 2 players (other than yourself).
       Only if both of them are good, they cannot die at night until you do.
       One of them is going to be Drunk tonight.
@@ -214,6 +230,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Bard first player"
+          data-action="bard-0"
           value={props.bardChoices[0] ?? NULL}
           onChange={(e) => props.setBardChoices([
             selectPlayer(e),
@@ -226,6 +243,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Bard second player"
+          data-action="bard-1"
           value={props.bardChoices[1] ?? NULL}
           onChange={(e) => props.setBardChoices([
             props.bardChoices[0],
@@ -258,7 +276,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   }
 
   const waitForBard = (
-    bard && 
+    bard && !stepSkipped(bard) &&
     !bard.killed &&
     (!bardHasTargets || !bardHasDrunkChoice) ?
     <StorytellerText text="Must wait for bard" /> : undefined
@@ -268,7 +286,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
 
   const gravekeeper = chs.find(c => c.role === 'Gravekeeper' && c.player);
   if (gravekeeper && props.executedToday && !gravekeeper.killed) {
-    prompts.push([gravekeeper, waitForDrunks ? waitForDrunks : <CopyText onCopy={copyText} text={`
+    prompts.push([gravekeeper, waitForDrunks ? waitForDrunks : <CopyText deliver="result" onCopy={copyText} text={`
       ${props.executedToday}, who was executed today, was the ${charUndef(props.executedToday)?.role}.
     `} />, undefined]);
   }
@@ -278,7 +296,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     const registersAsVillain = (player: string): boolean => {
       return player === villain?.player || player === props.fortuneTellerRegisterChoice;
     };
-    prompts.push([fortuneTeller, <CopyText onCopy={copyText} text={`
+    prompts.push([fortuneTeller, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of 2 players (other than yourself) that you want to 
       see if they register as the Villain or not.
     `} />, (
@@ -286,6 +304,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Fortune Teller first player"
+          data-action="fortune-0"
+          data-other-player
           value={props.fortuneTellerChoices[0] ?? NULL}
           onChange={(e) => props.setFortuneTellerChoices([
             selectPlayer(e),
@@ -298,6 +318,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Fortune Teller second player"
+          data-action="fortune-1"
+          data-other-player
           value={props.fortuneTellerChoices[1] ?? NULL}
           onChange={(e) => props.setFortuneTellerChoices([
             props.fortuneTellerChoices[0],
@@ -311,15 +333,15 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           waitForDrunks ? waitForDrunks :
           !hasDistinctPlayers(props.fortuneTellerChoices) ? undefined :
           registersAsVillain(props.fortuneTellerChoices[0]) || registersAsVillain(props.fortuneTellerChoices[1]) ? 
-          <CopyText onCopy={copyText} text="At least one of these players register as a Villain" /> : 
-          <CopyText onCopy={copyText} text="Neither of these players register as a Villain" />
+          <CopyText deliver="result" onCopy={copyText} text="At least one of these players register as a Villain" /> :
+          <CopyText deliver="result" onCopy={copyText} text="Neither of these players register as a Villain" />
         }</div>
       </div>
     )]);
   }
 
   if (hero && heroCanAct) {
-    prompts.push([hero, <CopyText onCopy={copyText} text={`
+    prompts.push([hero, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of a player.
       If that player is the Villain, they will know who you are and will not be 
       able to kill anyone tonight.
@@ -328,6 +350,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Hero target"
+          data-action="hero"
           value={props.heroChoice ?? NULL}
           onChange={(e) => props.setHeroChoice(selectPlayer(e))}
         >
@@ -339,11 +362,11 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForHero = heroCanAct && !charUndef(props.heroChoice) ? <StorytellerText text="Must wait for hero" /> : undefined;
+  const waitForHero = heroCanAct && !stepSkipped(hero) && !charUndef(props.heroChoice) ? <StorytellerText text="Must wait for hero" /> : undefined;
 
   const cleric = chs.find(c => c.role === 'Cleric' && c.player);
   if (cleric && !cleric.killed) {
-    prompts.push([cleric, <CopyText onCopy={copyText} text={`
+    prompts.push([cleric, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of a player (other than yourself) 
       to protect from the Villain tonight.
     `} />, (
@@ -351,6 +374,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Cleric target"
+          data-action="cleric"
+          data-other-player
           value={props.clericChoice ?? NULL}
           onChange={(e) => props.setClericChoice(selectPlayer(e))}
         >
@@ -362,16 +387,18 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForCleric = cleric && !cleric.killed && !props.clericChoice ? <StorytellerText text="Must wait for cleric" /> : undefined;
+  const waitForCleric = cleric && !stepSkipped(cleric) && !cleric.killed && !props.clericChoice ? <StorytellerText text="Must wait for cleric" /> : undefined;
   const waitForSavedFromDeath = waitForCleric || waitForHero;
 
   const madMagician = chs.find(c => c.role === 'Mad Magician' && c.player);
-  if (madMagician) {
-    if (!minion) {
+  if (madMagician && props.sharedRoom && heroStoppedVillain(madMagician.player)) {
+    prompts.push([madMagician, heroResult(madMagician.player)!, undefined]);
+  } else if (madMagician) {
+    if (!minion && !props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Mad Magician requires a minion." /></div>;
     }
-    prompts.push([madMagician, minion.killed ? <CopyText onCopy={copyText} text="Respond with the name of a player to kill" /> : 
-    <CopyText onCopy={copyText} text={`
+    prompts.push([madMagician, !minion || minion.killed ? <CopyText deliver="prompt" onCopy={copyText} text="Respond with the name of a player to kill" /> :
+    <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of a player to kill,
       which can be yourself if you wish ${minion.player} to become the Mad Magician.
       This player will still be able to use their ability this night.
@@ -380,6 +407,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Mad Magician target"
+          data-action="magician"
           value={props.madMagicianChoice ?? NULL}
           onChange={(e) => props.setMadMagicianChoice(selectPlayer(e))}
         >
@@ -391,15 +419,18 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForMadMagician = madMagician && !charUndef(props.madMagicianChoice) ? <StorytellerText text="Must wait for mad magician" /> : undefined;
+  const waitForMadMagician = madMagician && !stepSkipped(madMagician) && !(props.sharedRoom && heroStoppedVillain(madMagician.player)) && !charUndef(props.madMagicianChoice)
+    ? <StorytellerText text="Must wait for mad magician" /> : undefined;
 
   const grimReaper = chs.find(c => c.role === 'Grim Reaper' && c.player);
-  if (grimReaper) {
-    if (!minion?.player) {
+  if (grimReaper && props.sharedRoom && heroStoppedVillain(grimReaper.player)) {
+    prompts.push([grimReaper, heroResult(grimReaper.player)!, undefined]);
+  } else if (grimReaper) {
+    if (!minion?.player && !props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Grim Reaper requires a minion." /></div>;
     }
-    prompts.push([grimReaper, props.executedToday ? <CopyText onCopy={copyText} text="Someone was executed today, so you cannot kill tonight." /> : 
-    <CopyText onCopy={copyText} text={`
+    prompts.push([grimReaper, props.executedToday ? <CopyText deliver="prompt" onCopy={copyText} text="Someone was executed today, so you cannot kill tonight." /> :
+    <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with the name of a player to kill (other than yourself).
       This player will still be able to use their ability this night.
     `} />, (
@@ -407,6 +438,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         {!props.executedToday && <select
           className="playerChoice"
           aria-label="Grim Reaper target or skip"
+          data-action="reaper"
           value={props.grimReaperChoice ?? NULL}
           onChange={(e) => props.setGrimReaperChoice(selectPlayer(e))}
         >
@@ -420,12 +452,14 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForGrimReaper = grimReaper && !props.executedToday && !charUndef(props.grimReaperChoice)
+  const waitForGrimReaper = grimReaper && !stepSkipped(grimReaper) && !(props.sharedRoom && heroStoppedVillain(grimReaper.player)) && !props.executedToday && !charUndef(props.grimReaperChoice)
     ? <StorytellerText text="Must wait for grim reaper" /> : undefined;
 
   const vampire = chs.find(c => c.role === 'Vampire' && c.player);
-  if (vampire) {
-    prompts.push([vampire, <CopyText onCopy={copyText} text={`
+  if (vampire && props.sharedRoom && heroStoppedVillain(vampire.player)) {
+    prompts.push([vampire, heroResult(vampire.player)!, undefined]);
+  } else if (vampire) {
+    prompts.push([vampire, <CopyText deliver="prompt" onCopy={copyText} text={`
       Respond with two names: 
       The first name is the player that if they are executed the next day, 
       they become a Vampire Spawn at the start of the next night.
@@ -436,6 +470,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Vampire spawn target"
+          data-action="spawn"
           value={props.vampireSpawnChoice ?? NULL}
           onChange={(e) => props.setVampireSpawnChoice(selectPlayer(e))}
         >
@@ -445,6 +480,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Vampire kill target"
+          data-action="vampire"
           value={props.vampireChoice ?? NULL}
           onChange={(e) => props.setVampireChoice(selectPlayer(e))}
         >
@@ -456,13 +492,14 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     )]);
   }
 
-  const waitForVampire = vampire && !hasDistinctPlayers([props.vampireSpawnChoice, props.vampireChoice]) ? <StorytellerText text="Must wait for vampire" /> : undefined;
+  const waitForVampire = vampire && !stepSkipped(vampire) && !(props.sharedRoom && heroStoppedVillain(vampire.player)) && !hasDistinctPlayers([props.vampireSpawnChoice, props.vampireChoice])
+    ? <StorytellerText text="Must wait for vampire" /> : undefined;
   const waitForVillain = waitForMadMagician || waitForGrimReaper || waitForVampire;
 
   const dreamer = chs.find(c => c.role === 'Dreamer' && c.player);
   if (dreamer && !dreamer.killed) {
     const deadEvilPlayers = chs.filter(c => c.killed && c.registersAsEvil(trs));
-    prompts.push([dreamer, waitForDrunks ? waitForDrunks : <CopyText onCopy={copyText} text={`
+    prompts.push([dreamer, waitForDrunks ? waitForDrunks : <CopyText deliver="result" onCopy={copyText} text={`
       You know ${deadEvilPlayers.length} dead player(s) are evil.  
       Note that a recluse appears evil, if there is one.
     `} />, undefined]);
@@ -472,7 +509,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   if (bedmaker && !bedmaker.killed) {
     const countAbility = (player: string): 0 | 1 => {
       const ch = prompts.map(prompt => prompt[0]).find(ch => ch.player === player);
-      if (!ch) {
+      if (!ch || stepSkipped(ch) || (props.sharedRoom && ch instanceof Character && ch.type === 'villain' && heroStoppedVillain(ch.player))) {
         return 0;
       }
       if (ch.role === 'Assassin' && assassinSkipped) {
@@ -486,6 +523,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
 
     prompts.push([bedmaker, 
       <CopyText
+        deliver="prompt"
         text={`
           Respond with the name of 2 players.
           You learn how many used their abilities tonight.
@@ -496,6 +534,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Bedmaker first player"
+          data-action="bedmaker-0"
           value={props.bedmakerChoices[0] ?? NULL}
           onChange={(e) => props.setBedmakerChoices([
             selectPlayer(e),
@@ -508,6 +547,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <select
           className="playerChoice"
           aria-label="Bedmaker second player"
+          data-action="bedmaker-1"
           value={props.bedmakerChoices[1] ?? NULL}
           onChange={(e) => props.setBedmakerChoices([
             props.bedmakerChoices[0],
@@ -523,13 +563,13 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           waitForVillain ? waitForVillain : 
           waitForAssassin ? waitForAssassin :
           !hasDistinctPlayers(props.bedmakerChoices) ? undefined :
-          <CopyText onCopy={copyText} text={(countAbility(props.bedmakerChoices[0]) + countAbility(props.bedmakerChoices[1])) + ' player(s) used their ability tonight'} />
+          <CopyText deliver="result" onCopy={copyText} text={(countAbility(props.bedmakerChoices[0]) + countAbility(props.bedmakerChoices[1])) + ' player(s) used their ability tonight'} />
         }
       </div>
     )]);
   }
 
-  const getResultingDeaths = (): ReactElement => {
+  const getResultingDeaths = () => {
     const deadPlayers: [player: string, note: string][] = [];
     if (props.executedToday) {
       deadPlayers.push([props.executedToday, 'Executed Today'])
@@ -538,26 +578,24 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
       deadPlayers.push([assassination, 'Assassinated']);
     }
     let villainKill: [player: string, note: string] | undefined = undefined;
-    if (madMagician && props.madMagicianChoice && !heroStoppedVillain(madMagician.player)) {
+    if (madMagician && !stepSkipped(madMagician) && props.madMagicianChoice && !heroStoppedVillain(madMagician.player)) {
       villainKill = [props.madMagicianChoice, 'Killed by Villain'];
     }
     if (
-      grimReaper && !props.executedToday && props.grimReaperChoice &&
+      grimReaper && !stepSkipped(grimReaper) && !props.executedToday && props.grimReaperChoice &&
       !heroStoppedVillain(grimReaper.player) && props.grimReaperChoice !== grimReaper.player
     ) {
       villainKill = [props.grimReaperChoice, 'Killed by Villain'];
     }
     if (
-      vampire && props.vampireChoice &&
+      vampire && !stepSkipped(vampire) && props.vampireChoice &&
       !heroStoppedVillain(vampire.player) && props.vampireChoice !== vampire.player
     ) {
       villainKill = [props.vampireChoice, 'Killed by Villain'];
     }
     if (
       villainKill &&
-      bardHasTargets &&
-      !bard?.killed &&
-      !isTempDrunk(bard?.player) &&
+      bardHasTargets && bardActive &&
       charUndef(props.bardChoices[0])?.isGood && 
       charUndef(props.bardChoices[1])?.isGood && 
       props.bardChoices.find(p => villainKill && p === villainKill[0])
@@ -566,7 +604,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     }
     if (
       villainKill &&
-      !isTempDrunk(cleric?.player) && 
+      !stepSkipped(cleric) && !isTempDrunk(cleric?.player) &&
       props.clericChoice === villainKill[0]
     ) {
       villainKill[1] = 'NO KILL!  Villain stopped by Cleric';
@@ -593,33 +631,38 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         }
       }
     }
-    return (
-      <div className="outcome-list">
-        {!deadPlayers.length && <p className="empty-state">No deaths to record.</p>}
-        {deadPlayers.map((playerNote, index) => {
-          const ch = charUndef(playerNote[0]);
-          if (!ch) return null;
-          const blocked = playerNote[1].startsWith('NO KILL!');
-          const diedAtNight = !blocked && playerNote[1] !== 'Executed Today';
-          return (
-            <div key={index}>
-              <CharacterRecord note={playerNote[1]} killOnly killDisabled={blocked} character={ch} update={props.updateCharacter} />
-              {ch.role === 'Ravenkeeper' && diedAtNight && ch.player !== props.executedToday &&
-                <div className="ravenkeeper-note">
-                  <h3>Ravenkeeper died!</h3>
-                  <CopyText
-                    text="You were killed tonight!  As the Ravenkeeper, you need to name a player to learn their role."
-                    onCopy={copyText}
-                  />
-                  <p>Look up the chosen player’s role in the player reference.</p>
-                </div>
-              }
-            </div>
-          );
-        })}
-      </div>
-    );
+    return deadPlayers;
   };
+
+  const nightWait = waitForDrunks || waitForSavedFromDeath || waitForVillain || waitForAssassin;
+  const holdResults = (recipient: Character | Trait) => !!waitForDrunks || recipient.isDrunk(trs) || isTempDrunk(recipient.player);
+  const outcomes = nightWait ? [] : getResultingDeaths();
+  const ravenkeeper = chs.find(c => c.role === 'Ravenkeeper' && c.player && c.player !== props.executedToday);
+  const ravenkeeperDied = ravenkeeper?.player && !props.delivery?.progress?.deadAtStart?.includes(ravenkeeper.player.trim()) &&
+    outcomes.some(([name, note]) => name === ravenkeeper.player && !note.startsWith('NO KILL!'));
+  const ravenkeeperScope = ravenkeeper && promptDelivery(ravenkeeper, props.delivery);
+  const ravenkeeperDelivery = ravenkeeperScope && { ...ravenkeeperScope, sendToPhone: ravenkeeper?.killed ? ravenkeeperScope.sendToPhone : undefined };
+  const ravenkeeperTarget = charUndef(props.ravenkeeperChoice);
+  const ravenkeeperMessage = ravenkeeperDied && <>
+    <CopyText deliver="prompt" text="You were killed tonight. As the Ravenkeeper, choose a player to learn their role." onCopy={copyText} />
+    <select className="playerChoice" aria-label="Ravenkeeper target" data-action="ravenkeeper"
+      value={props.ravenkeeperChoice ?? NULL} onChange={event => props.setRavenkeeperChoice(selectPlayer(event))}>
+      <option value={NULL}>Select player</option>
+      {players.filter(player => player !== ravenkeeper?.player).map(player => <option key={player} value={player}>{player}</option>)}
+    </select>
+    {ravenkeeperTarget && <CopyText deliver="result" text={`${ravenkeeperTarget.player} is the ${ravenkeeperTarget.role}.`} onCopy={copyText} />}
+  </>;
+  const results = <div className="outcome-list">
+    {!outcomes.length && <p className="empty-state">No deaths to record.</p>}
+    {outcomes.map(([player, note], index) => {
+      const character = charUndef(player);
+      if (!character) return null;
+      return <CharacterRecord key={index} note={note} killOnly killDisabled={note.startsWith('NO KILL!')} character={character} update={props.updateCharacter} />;
+    })}
+    {ravenkeeperDied && ravenkeeper && <div className="ravenkeeper-note"><h3>Ravenkeeper died!</h3>
+      {displayPlayerPrompt(ravenkeeperMessage, ravenkeeper.player, ravenkeeperDelivery, holdResults(ravenkeeper))}
+    </div>}
+  </div>;
 
   const reset = () => {
     if (assassination) props.markAssassinUsed();
@@ -638,9 +681,10 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     props.setVampireChoice(undefined);
     props.setAssassinChoice(undefined);
     props.setBedmakerChoices([undefined, undefined]);
+    props.setRavenkeeperChoice(undefined);
+    props.onFinishNight?.();
   };
 
-  const nightWait = waitForDrunks || waitForSavedFromDeath || waitForVillain || waitForAssassin;
   const mastermind = chs.find(c => c.role === 'Mastermind' && c.player && !c.killed);
 
   return (
@@ -653,7 +697,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
             {playerCharacters.map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
           </select>
         </label>
-        <button type="button" className="button" onClick={reset}>Reset Night Phase</button>
+        <button type="button" className="button" disabled={props.finishDisabled} onClick={reset}>{props.onFinishNight ? 'Finish night' : 'Reset Night Phase'}</button>
       </section>
       {props.executedToday && trs.find(t => t.player === props.executedToday && t.role === 'Saint') &&
         <h3 className="night-alert">Game over! The Saint was executed!</h3>}
@@ -664,30 +708,43 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
       <div className="workspace-grid">
         <section className="panel phase-panel" aria-labelledby="night-prompts-title">
           <div className="panel-heading">
-            <div><h2 id="night-prompts-title">Night actions</h2><p>Work through each prompt in order. Player choices unlock the results.</p></div>
+            <div><h2 id="night-prompts-title">Night actions</h2><p>{props.sharedRoom
+              ? 'Phone replies appear in each player’s card. Your choices and player replies unlock private results.'
+              : 'Work through each prompt in order. Create an online game to send prompts to phones.'}</p></div>
             <span className="panel-count">{prompts.length}</span>
           </div>
           {(props.assassinUsed || props.heroUsed) && <p className="spent-abilities">
             Used abilities · {[props.assassinUsed && 'Assassin', props.heroUsed && 'Hero'].filter(Boolean).join(', ')}
           </p>}
           <div className="prompt-list">
-            {prompts.map(([character, message, controls], index) => (
-              <PromptCard key={index} recipient={character} controls={controls}
+            {prompts.map(([character, message, controls], index) => {
+              const delivery = promptDelivery(character, props.delivery);
+              return <PromptCard key={index} recipient={character} controls={displayPlayerPrompt(controls, character.player, delivery, holdResults(character))}
                 impairment={character.isDrunk(trs) ? 'Drunk' : isTempDrunk(character.player) ? 'Poisoned or drunk tonight' : undefined}>
-                {message}
-              </PromptCard>
-            ))}
+                {displayPlayerPrompt(message, character.player, delivery, holdResults(character))}
+              </PromptCard>;
+            })}
             {!prompts.length && <p className="empty-state">No player actions are pending. Assign roles in Players to start a game.</p>}
           </div>
         </section>
         <aside className="workspace-side" aria-label="Night results and game details">
           <section className="panel results-panel" aria-labelledby="deaths-title">
             <div className="panel-heading"><div><h2 id="deaths-title">Resulting Deaths</h2><p>Review outcomes and mark confirmed deaths.</p></div></div>
-            <div className="result-content" aria-live="polite">{nightWait || getResultingDeaths()}</div>
+            <div className="result-content" aria-live="polite">{nightWait || results}</div>
           </section>
           {props.sidebar}
         </aside>
       </div>
+      {props.delivery && <PhaseDelivery {...props.delivery} steps={buildPromptSteps([
+        ...prompts.map(([recipient, message, controls]) => ({
+          recipient, contents: [message, controls], impaired: holdResults(recipient),
+          gmWait: recipient.role === 'Bard' && !bardHasDrunkChoice ? 'Choose who is drunk from the Bard’s selections, or select No drunk.' : undefined,
+        })),
+        ...(ravenkeeper && ravenkeeperMessage ? [{
+          recipient: ravenkeeper, contents: ravenkeeperMessage, impaired: holdResults(ravenkeeper),
+          preparation: ravenkeeper.killed ? undefined : 'Confirm the Ravenkeeper’s death in Resulting Deaths before waking them.',
+        }] : []),
+      ], nightOrder)} />}
       <CopyFeedback message={copyTextMessage} dismiss={() => setCopyTextMessage('')} />
     </div>
   );

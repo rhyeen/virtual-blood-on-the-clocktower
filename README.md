@@ -34,3 +34,31 @@ See the section about [deployment](https://facebook.github.io/create-react-app/d
 You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
 
 To learn React, check out the [React documentation](https://reactjs.org/).
+
+## Shared game rooms
+
+`npm start` runs the React development server on port 3000 and the room API on loopback port 3001. Open the development server and select **Create online game**, then choose the Game Master name players will see and a GM password. Share the player link with your group. Phones on the same Wi-Fi should use the network address printed by the development command, rather than `localhost`.
+
+Players enter their real names when they join. Approve their phones in **Game room** and use those names in the roster and trait dropdowns. On **Town**, players can open their own role and revisit the private instructions they received during opening. **Roles** contains the public role reference. **Message History** shows game messages, responses, and private conversations. Opening and night use a dark theme with a moon. Day uses a light golden theme with a sun.
+
+In **Town**, tap a name to edit that player’s role or trait guesses, and tap the role beneath their name to read its details. Your own role and any known traits are set by the storyteller. You can still guess whether you have a hidden trait. In **Roles**, tap a category title to read about that group, or tap a role to choose **In Game**, **Out of Game**, or a player and set your confidence. Guesses and the role filter save on the device for that player and room.
+
+Private player notes sit at the bottom of each player’s details. Notes, guesses, drafts, and your own submitted entries save in the browser for your real name and room. Rejoin with the same name on the same browser and game link to recover them.
+
+On **Start**, choose up to three unused good roles under **Villain bluffs**. Use **Begin opening** or **Begin night**, then **Send next prompt** as each step is ready. The queue waits for the current player’s choice and any required GM ruling. The Villain can use **View Your Bluff Roles** in their opening message or beneath their name in Town. A game prompt opens on the recipient’s phone and requires acknowledgment or a choice. Players can use **Hide 15s** and **Open now** to return sooner. Use **Record reply here** to enter a spoken answer, **Skip blocked prompt** when a step cannot be resolved, or **Send to phone** to send a released game message again. **Finish night** advances to day.
+
+Players can tap the GM’s name in **Town** to open a private conversation, or tap a player’s name and choose **Message**. The GM can click a name in **Game room** to preselect that recipient, or open **Private messages** to see the full log. Messages can be optional or require an acknowledgment or reply. Players can hide a conversation with an outstanding required response for 15 seconds.
+
+The GM browser automatically saves roster and game changes through the Node.js API. Player browsers check for updates about every 1.2 seconds. Marking a player killed or assigning a visible trait syncs automatically. Saint, Recluse, and Lucky appear privately for the assigned player, while Drunk is hidden. The standalone console at the home page saves its workspace in that browser and restores it when reopened.
+
+## Hosting
+
+For a hosted game, set `DATABASE_URL` to a PostgreSQL connection string and serve the app over HTTPS. The server creates the room table on first use. Game state, seats, and messages persist in PostgreSQL after server restarts. Each room update commits in one transaction, and player notes and guesses stay on the device.
+
+To run without a container, build with `npm ci` and `npm run build`, then start with `npm run serve`. The production server serves both the frontend and the room API. It listens on port 3000 and accepts `PORT` and `HOST` overrides.
+
+For Northflank, deploy the repository as a combined service using the root `Dockerfile`, expose HTTP port 3000, and link a PostgreSQL add-on’s connection string as the runtime secret `DATABASE_URL`. The service’s public HTTPS address is the base for GM and player links. [Northflank Node.js hosting guide](https://northflank.com/guides/how-to-deploy-a-nodejs-application).
+
+Local development works without PostgreSQL. With `DATABASE_URL` unset, it reads and writes `.clocktower/<room-id>.json` under the server’s working directory. `CLOCKTOWER_DATA_DIR` overrides the directory. Existing file-backed rooms remain available on that server, and PostgreSQL starts with its own rooms. Run a single server for a file-backed directory.
+
+Run the UI tests with `CI=true npm test -- --watchAll=false --runInBand` and the room API tests with `npm run test:rooms`. Set `CLOCKTOWER_TEST_DATABASE_URL` to run the API suite against PostgreSQL. It creates and drops isolated test schemas.

@@ -1,4 +1,5 @@
 import { fireEvent, screen, within } from '@testing-library/react';
+import { localGameKey } from '../utils/gameSave';
 
 export function clickButton(name: string) {
   fireEvent.click(screen.getByRole('button', { name, exact: true }));
@@ -34,16 +35,6 @@ export function results() {
   return within(screen.getByRole('region', { name: 'Resulting Deaths' }));
 }
 
-export function saveField() {
-  return screen.getByRole('textbox', { name: 'Game snapshot JSON' }) as HTMLTextAreaElement;
-}
-
-export function saveGame() {
-  clickButton('Save Game');
-  return saveField().value;
-}
-
-export function loadGame(json: string) {
-  fireEvent.change(saveField(), { target: { value: json } });
-  clickButton('Load Game');
+export function savedGame() {
+  return localStorage.getItem(localGameKey)!;
 }

@@ -1,28 +1,34 @@
 import { FunctionComponent, ReactElement, useId } from 'react';
 import { Character } from '../entities/characters';
+import { Seat } from '../rooms/api';
+import { roleDescription } from '../rooms/reference';
+import { PlayerAssignment } from './PlayerAssignment';
 
 interface Props {
   character: Character;
   update: (character: Character) => void;
   traits?: string[];
+  seats?: Seat[];
+  assignedNames?: ReadonlySet<string>;
   onPlayerFocusChange?: (focused: boolean) => void;
+  showShareUnused?: boolean;
   killOnly?: boolean;
   killDisabled?: boolean;
   note?: string;
 }
 
-export const CharacterRecord: FunctionComponent<Props> = ({ character, update, traits, onPlayerFocusChange, killOnly, killDisabled, note }): ReactElement => {
+export const CharacterRecord: FunctionComponent<Props> = ({ character, update, traits, seats, assignedNames, onPlayerFocusChange, showShareUnused = true, killOnly, killDisabled, note }): ReactElement => {
   const roleId = useId();
   return (
     <div className={killOnly ? 'outcome-row' : 'character-row'} data-alignment={character.type} data-killed={character.killed}>
       {!killOnly && <span className="draw-number">{character.randomNumber}</span>}
-      <div id={roleId} className="character-name">{character.role}</div>
+      <div id={roleId} className="character-name" title={roleDescription(character.role)}>{character.role}</div>
       {killOnly ? <div className="outcome-player">{character.player}</div> : (
         <div className="character-player">
-          <input aria-label={`${character.role} player`} placeholder="Unassigned" value={character.player ?? ''}
-            onFocus={() => onPlayerFocusChange?.(true)} onBlur={() => onPlayerFocusChange?.(false)} onChange={(e) => {
+          <PlayerAssignment label={`${character.role} player`} name={character.player} seats={seats} assignedNames={assignedNames}
+            onFocusChange={onPlayerFocusChange} onChange={name => {
             const updated = character.copy();
-            updated.player = e.target.value;
+            updated.player = name;
             updated.sharedWithVillainIfUnused = false;
             update(updated);
           }} />
@@ -45,7 +51,7 @@ export const CharacterRecord: FunctionComponent<Props> = ({ character, update, t
         }} />
         <span>Final Vote</span>
       </label>}
-      {!killOnly && <label className="record-check">
+      {!killOnly && showShareUnused && <label className="record-check">
         <input type="checkbox" checked={character.sharedWithVillainIfUnused} disabled={!!(character.player || character.isEvil)} aria-describedby={roleId} onChange={() => {
           const updated = character.copy();
           updated.sharedWithVillainIfUnused = !updated.sharedWithVillainIfUnused;
