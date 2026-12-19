@@ -146,6 +146,35 @@ test('the Zoom reminder is dismissible and returns once per night for approved p
   expect(request).not.toHaveBeenCalled();
 });
 
+test('the Zoom reminder closes after ten seconds and lets a queued night prompt open', () => {
+  jest.useFakeTimers();
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
+  const night: PlayerRoom = { ...room, phase: 'night', turn: 3 };
+  const { update, unmount } = view(night);
+  expect(screen.getByRole('dialog', { name: 'Night has begun' })).toBeVisible();
+
+  act(() => jest.advanceTimersByTime(5000));
+  const info: api.PlayerMessage = {
+    id: 'queued', kind: 'info', phase: 'night', turn: 3, sentAt: date, messages: ['Your night clue.'],
+  };
+  const withPrompt = { ...night, inbox: [...night.inbox, info] };
+  update(withPrompt);
+  act(() => jest.advanceTimersByTime(4999));
+  expect(screen.getByRole('dialog', { name: 'Night has begun' })).toBeVisible();
+  expect(screen.queryByRole('dialog', { name: 'Night information' })).not.toBeInTheDocument();
+
+  act(() => jest.advanceTimersByTime(1));
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+  const prompt = within(screen.getByRole('dialog', { name: 'Night information' }));
+  expect(prompt.getByText('Your night clue.')).toBeVisible();
+  expect(prompt.getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+  expect(request).not.toHaveBeenCalled();
+
+  unmount();
+  view(withPrompt);
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+});
+
 test.each([
   ['opening', 'Gossipmonger', 'Both players are good.'],
   ['night', 'Bedmaker', '1 player used their ability tonight.'],

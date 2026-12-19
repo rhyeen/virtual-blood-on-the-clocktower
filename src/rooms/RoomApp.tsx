@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Game } from '../components/Game';
 import { Contact, GmRoom, Phase, PlayerRoom, PublicPlayer, RoomError, roomPath, roomRequest, storyteller, tokenKey } from './api';
 import { deliveredBluffRoles } from './bluffRoles';
@@ -150,11 +150,16 @@ function PlayerRound({ id, token, data, error }: { id: string; token: string; da
   if (nightReminderShowing) {
     try { nightReminderShowing = localStorage.getItem(reminderKey) !== String(nightTurn); } catch { /* Keep the in-memory reminder. */ }
   }
-  const dismissNightReminder = () => {
+  const dismissNightReminder = useCallback(() => {
     if (nightTurn === undefined) return;
     setDismissedNight(nightTurn);
     try { localStorage.setItem(reminderKey, String(nightTurn)); } catch { /* Dismissed for this visit. */ }
-  };
+  }, [nightTurn, reminderKey]);
+  useEffect(() => {
+    if (!nightReminderShowing) return;
+    const timer = setTimeout(dismissNightReminder, 10_000);
+    return () => clearTimeout(timer);
+  }, [dismissNightReminder, nightReminderShowing]);
   const gameShowing = !!active && !gameSnoozed && !nightReminderShowing;
   const opening = openingInstructions(inbox);
   const chatAttention = data && !data.ended ? data.directMessages.filter(message => needsAttention(message, data.selfId)).length : 0;
