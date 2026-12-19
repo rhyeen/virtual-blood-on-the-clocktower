@@ -27,6 +27,7 @@ afterEach(() => {
   jest.restoreAllMocks();
   localStorage.removeItem(api.tokenKey(id, false));
   localStorage.removeItem(`clocktower:${id}:${room.selfId}:deductions`);
+  localStorage.removeItem(`clocktower:${id}:${room.selfId}:zoom-night`);
   localStorage.removeItem(`clocktower:${id}:player:jordan reyes:deductions`);
   jest.useRealTimers();
 });
@@ -75,6 +76,10 @@ test('game messages require an acknowledgment or valid choice and can be reviewe
   const choice: api.PlayerMessage = { id: 'choice', kind: 'choice', phase: 'night', turn: 3, sentAt: date,
     messages: ['Choose another player.'], actions: [{ id: 'spy', label: 'Spy target', group: 'Spy', options: [{ value: contact.name, label: contact.name }] }] };
   const { update } = view({ ...room, phase: 'night', turn: 3, inbox: [...room.inbox, info, choice] });
+  const reminder = within(screen.getByRole('dialog', { name: 'Night has begun' }));
+  expect(screen.queryByRole('dialog', { name: 'Night information' })).not.toBeInTheDocument();
+  fireEvent.click(reminder.getByRole('button', { name: 'Got it' }));
+  expect(request).not.toHaveBeenCalled();
   const prompt = screen.getByRole('dialog', { name: 'Night information' });
   expect(fireEvent(prompt, new Event('cancel', { cancelable: true }))).toBe(false);
   expect(within(prompt).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
@@ -93,6 +98,32 @@ test('game messages require an acknowledgment or valid choice and can be reviewe
   const history = within(screen.getByRole('region', { name: 'Message History' }));
   expect(history.getByText('Night information')).toBeVisible();
   expect(history.getAllByText('Acknowledged')).toHaveLength(2);
+});
+
+test('the Zoom reminder is dismissible and returns once per night for approved players', () => {
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
+  const opening = { ...room, phase: 'opening' as const, turn: 1 };
+  const night = { ...room, phase: 'night' as const, turn: 3 };
+  const { update, unmount } = view(opening);
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+  update({ ...night, approved: false });
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+
+  update(night);
+  const reminder = within(screen.getByRole('dialog', { name: 'Night has begun' }));
+  expect(reminder.getByText('Mute your microphone and turn off your camera in Zoom.')).toBeVisible();
+  fireEvent.click(reminder.getByRole('button', { name: 'Got it' }));
+  expect(request).not.toHaveBeenCalled();
+  unmount();
+
+  const reopened = view(night);
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+  reopened.update({ ...room, turn: 4 });
+  reopened.update({ ...night, turn: 5 });
+  const nextNight = screen.getByRole('dialog', { name: 'Night has begun' });
+  fireEvent(nextNight, new Event('cancel', { cancelable: true }));
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+  expect(request).not.toHaveBeenCalled();
 });
 
 test('the named Game Master and you come first, and delivered Villain bluffs remain readable in Town', async () => {

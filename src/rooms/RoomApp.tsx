@@ -95,6 +95,7 @@ function PlayerView({ id, token }: { id: string; token: string }) {
   const [sheet, setSheet] = useState<SheetDialog>();
   const [contact, setContact] = useState<Contact>();
   const [responded, setResponded] = useState<string[]>([]);
+  const [dismissedNight, setDismissedNight] = useState<number>();
   const deductions = useDeductions(id, data?.selfId, data?.name);
   const { remember } = deductions;
   const liveEntries = useMemo(() => data?.approved ? [
@@ -127,13 +128,24 @@ function PlayerView({ id, token }: { id: string; token: string }) {
   const pending = inbox.filter(message => !message.response && !responded.includes(message.id));
   const active = pending[0];
   const gameSnoozed = gameReminder.reminder && gameReminder.reminder.item === active?.id;
-  const gameShowing = !!active && !gameSnoozed;
+  const nightTurn = data?.approved && data.phase === 'night' ? data.turn : undefined;
+  const reminderKey = `clocktower:${id}:${data?.selfId}:zoom-night`;
+  let nightReminderShowing = nightTurn !== undefined && dismissedNight !== nightTurn;
+  if (nightReminderShowing) {
+    try { nightReminderShowing = localStorage.getItem(reminderKey) !== String(nightTurn); } catch { /* Keep the in-memory reminder. */ }
+  }
+  const dismissNightReminder = () => {
+    if (nightTurn === undefined) return;
+    setDismissedNight(nightTurn);
+    try { localStorage.setItem(reminderKey, String(nightTurn)); } catch { /* Dismissed for this visit. */ }
+  };
+  const gameShowing = !!active && !gameSnoozed && !nightReminderShowing;
   const opening = openingInstructions(inbox);
   const attentionCount = pending.length + (data?.directMessages?.filter(message => needsAttention(message, data.selfId)).length || 0);
   const needsReply = (sender?: string) => data?.directMessages?.some(message => message.from.id === sender && message.to.id === data.selfId &&
     message.mode !== 'optional' && !message.response);
   const chatSnoozed = chatReminder.reminder && needsReply(chatReminder.reminder.item.id);
-  const chatShowing = !!(data?.approved && contact && !gameShowing && !(chatSnoozed && chatReminder.reminder?.item.id === contact.id));
+  const chatShowing = !!(data?.approved && contact && !nightReminderShowing && !gameShowing && !(chatSnoozed && chatReminder.reminder?.item.id === contact.id));
   const openContact = (player: Contact) => {
     if (chatReminder.reminder?.item.id === player.id) chatReminder.restore();
     else setContact(player);
@@ -171,7 +183,7 @@ function PlayerView({ id, token }: { id: string; token: string }) {
       close={() => setContact(undefined)} snooze={needsReply(contact.id) ? () => chatReminder.snooze(contact) : undefined} />}
     {sheet && <PlayerDialog key={sheet.kind} title={sheet.kind === 'unknown-role' ? 'Unknown' : sheet.kind === 'role' ? roleName(sheet.name) : ownSheet ? `${sheet.name} (You)` : sheet.name}
       close={() => setSheet(sheet.kind === 'role' && sheet.returnToPlayer ? { kind: 'player', name: sheet.returnToPlayer } : undefined)}
-      showing={!gameShowing && !chatShowing}>
+      showing={!nightReminderShowing && !gameShowing && !chatShowing}>
       {sheet.kind === 'info' && <p>{sheet.summary}</p>}
       {sheet.kind === 'unknown-role' && <p>{sheet.own
         ? data?.approved ? 'Waiting for the storyteller to assign your role.' : 'Waiting for storyteller approval.'
@@ -196,6 +208,9 @@ function PlayerView({ id, token }: { id: string; token: string }) {
           <small>{deductions.savedOnDevice ? 'Saved on this device.' : 'Kept until you reload this page.'}</small>
         </div>}
       </>}
+    </PlayerDialog>}
+    {nightReminderShowing && <PlayerDialog title="Night has begun" close={dismissNightReminder} closeLabel="Got it">
+      <p>Mute your microphone and turn off your camera in Zoom.</p>
     </PlayerDialog>}
     {(gameSnoozed || chatSnoozed) && <div className="message-reminders">
       {gameSnoozed && gameReminder.reminder && <MessageReminder title="Game message pending" timer={gameReminder.reminder}
