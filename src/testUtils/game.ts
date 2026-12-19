@@ -28,6 +28,16 @@ export function choose(select: HTMLElement, value: string) {
   fireEvent.change(select, { target: { value } });
 }
 
+export function chooseByLabel(select: HTMLElement, name: string) {
+  choose(select, within(select).getByRole('option', { name, exact: true }).getAttribute('value')!);
+}
+
+export function openDay() {
+  clickButton('Start');
+  clickButton('Begin opening');
+  clickButton('Finish opening');
+}
+
 export function chooseFor(role: string, player: string, choiceIndex = 0) {
   choose(prompt(role).getAllByRole('combobox')[choiceIndex], player);
 }

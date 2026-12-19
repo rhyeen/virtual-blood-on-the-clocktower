@@ -109,8 +109,6 @@ test('Start sends the selected unused roles privately at the Villain’s opening
     const picker = within(screen.getByRole('region', { name: 'Villain bluffs' }));
     expect(picker.queryByRole('checkbox', { name: 'Spy' })).not.toBeInTheDocument();
     expect(picker.queryByRole('checkbox', { name: 'Mad Magician' })).not.toBeInTheDocument();
-    for (const role of ['Gravekeeper', 'Oracle', 'Bedmaker']) fireEvent.click(picker.getByRole('checkbox', { name: role }));
-    expect(picker.getByRole('checkbox', { name: 'Grandparent' })).toBeDisabled();
     expect(sync.mock.calls.at(-1)?.[2]).toMatchObject({ phase: 'lobby', delivery: [
       { name: 'Casey Ly', messages: [] }, { name: 'Jordan Reyes', messages: [] },
     ] });
@@ -121,11 +119,22 @@ test('Start sends the selected unused roles privately at the Villain’s opening
     const firstDelivery = sync.mock.calls.at(-1)?.[2]?.delivery ?? [];
     expect(firstDelivery.find(entry => entry.name === 'Casey Ly')?.messages).toEqual(expect.arrayContaining([expect.stringContaining('You are a Minion')]));
     expect(firstDelivery.find(entry => entry.name === 'Jordan Reyes')?.messages).toEqual([]);
-    fireEvent.click(next);
+    expect(next).toBeDisabled();
+    expect(screen.getByText('Choose three bluff roles for Jordan Reyes in the Villain’s action card.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Skip blocked prompt' })).not.toBeInTheDocument();
+    const openingPicker = within(screen.getByRole('region', { name: 'Villain bluffs' }));
+    fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Gravekeeper' }));
+    fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Oracle' }));
+    expect(next).toBeDisabled();
+    fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Bedmaker' }));
+    expect(openingPicker.getByRole('checkbox', { name: 'Grandparent' })).toBeDisabled();
+    expect(next).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Jordan Reyes' }));
     const delivery = sync.mock.calls.at(-1)?.[2]?.delivery ?? [];
     expect(delivery.find(entry => entry.name === 'Jordan Reyes')?.messages).toEqual(expect.arrayContaining([
       expect.stringContaining('Gravekeeper, Bedmaker, Oracle'),
     ]));
+    expect(sync.mock.calls.at(-1)?.[2]?.snapshot).toContain('"roles":["Gravekeeper","Bedmaker","Oracle"]');
     expect(delivery.find(entry => entry.name === 'Casey Ly')?.messages.join(' ')).not.toMatch(/bluffs|Gravekeeper|Bedmaker|Oracle/);
   } finally {
     sync.mockRestore();

@@ -5,7 +5,7 @@ import { hasDistinctPlayers } from '../utils/playerChoices';
 import { shuffleArray } from '../utils/shuffle';
 import { StorytellerText } from './StorytellerText';
 import { bluffAnnouncement } from '../rooms/bluffRoles';
-import { MAX_BLUFF_ROLES } from './BluffRoles';
+import { BluffRoles, MAX_BLUFF_ROLES } from './BluffRoles';
 import { CopyFeedback, PromptCard } from './PromptCard';
 import { CopyText } from './CopyText';
 
@@ -17,7 +17,9 @@ const NULL = '_NULL';
 interface Props {
   characters: Character[];
   traits: Trait[];
-  bluffRoles: Character[];
+  bluffChoices: { character: Character; index: number }[];
+  updateBluff: (index: number, checked: boolean) => void;
+  resendBluffs?: { key: string; disabled: boolean; toPhone: () => Promise<void> };
   sharedRoom?: boolean;
   delivery?: DeliveryProps;
   gossipmongerChoices: [PlayerUndef, PlayerUndef];
@@ -61,7 +63,13 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   const players = playerCharacters.map(c => c.player || '');
   const minion = chs.find(c => c.type === 'minion' && c.player);
   const villain = chs.find(c => c.type === 'villain' && c.player);
-  const bluffRoles = props.bluffRoles;
+  const progress = props.delivery?.progress;
+  const villainStep = villain && promptKey(villain);
+  const bluffsLocked = !!villainStep && !!progress?.sent.includes(villainStep);
+  const sentBluffs = progress?.sentBluffs;
+  const bluffRoles = bluffsLocked && sentBluffs && sentBluffs.stepId === villainStep ? sentBluffs.roles
+    : props.bluffChoices.filter(({ character }) => character.sharedWithVillainIfUnused).map(({ character }) => character.role);
+  const bluffsReady = bluffRoles.length === MAX_BLUFF_ROLES || bluffsLocked || !!progress?.legacy;
 
   const investigatorCandidates = useMemo(() => {
     const candidates = [minion?.player, props.investigatorChoice];
@@ -75,13 +83,9 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
     return candidates;
   }, [medicineFirst, medicineSecond]);
 
-  if (!props.sharedRoom && bluffRoles.length !== MAX_BLUFF_ROLES) {
-    return <div className="panel empty-state"><StorytellerText text="Must share three Townsfolk with Villain" /></div>;
-  }
-
   const bluffSuggestion = (hasMinion: boolean) => bluffRoles.length ? `
       ${bluffAnnouncement}
-      ${bluffRoles.map(c => c.role).join(', ')}.
+      ${bluffRoles.join(', ')}.
       Choose a role to blend in with${hasMinion && bluffRoles.length > 1 ? ' and give your Minion a different bluff' : ''}.
       You will not be given that role’s abilities.
   ` : '';
@@ -514,6 +518,17 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
     `, undefined]);
   }
 
+  const villainIntro = prompts.findIndex(([recipient]) => recipient === villain);
+  const villainRole = prompts.findIndex(([recipient], index) => recipient === villain && index > villainIntro);
+  if (villainIntro !== -1 && villainRole !== -1) {
+    const [recipient, introduction] = prompts[villainIntro];
+    const [, role, controls] = prompts[villainRole];
+    if (typeof introduction === 'string' && typeof role === 'string') {
+      prompts[villainIntro] = [recipient, `${introduction.trim()}\n\n${role.trim()}`, controls];
+      prompts.splice(villainRole, 1);
+    }
+  }
+
   // Team introductions come first, so the last prompt is the player's role-specific introduction.
   const rolePromptByPlayer = new Map(prompts.map(([character], index) => [character.player, index]));
   traitPrompts.forEach(([trait, text]) => {
@@ -521,6 +536,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   });
 
   const cards = prompts.map(([recipient, message, controls], index) => {
+    const picksBluffs = index === villainIntro;
     const copyableMessages = typeof message === 'string' ? [message] : [];
     if (rolePromptByPlayer.get(recipient.player) === index) {
       copyableMessages.push(...traitPrompts.filter(([trait]) => trait.player === recipient.player).map(([, text]) => text));
@@ -529,11 +545,16 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
     const impaired = recipient.isDrunk(trs);
     const clue = ['Investigator', 'Medicine Doctor', 'Grandparent'].includes(recipient.role);
     const body = <>
+      {picksBluffs && villain?.player && <BluffRoles choices={props.bluffChoices} selectedCount={bluffRoles.length} villain={villain.player}
+        locked={bluffsLocked} onChange={props.updateBluff} send={props.resendBluffs} />}
       {typeof message !== 'string' && <div>{message}</div>}
-      {copyableText && <CopyText onCopy={copyText} text={copyableText} deliver={clue ? 'result' : 'prompt'} />}
+      {copyableText && (!picksBluffs || bluffsReady) && <CopyText onCopy={copyText} text={copyableText} deliver={clue ? 'result' : 'prompt'} />}
     </>;
-    const preparation = typeof message !== 'string' && message.type === StorytellerText ? message.props.text : undefined;
-    return { recipient, impaired, body, controls, preparation };
+    const preparation = picksBluffs && !bluffsReady && props.bluffChoices.length < MAX_BLUFF_ROLES
+      ? 'Fewer than three unused good roles are available for the Villain. Free up more roles or skip this prompt.'
+      : typeof message !== 'string' && message.type === StorytellerText ? message.props.text : undefined;
+    const beforeSend = picksBluffs && !bluffsReady ? `Choose three bluff roles for ${villain?.player} in the Villain’s action card.` : undefined;
+    return { recipient, impaired, body, controls, preparation, beforeSend, bluffRoles: picksBluffs ? bluffRoles : undefined };
   });
 
   return (

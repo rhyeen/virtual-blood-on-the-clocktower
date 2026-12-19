@@ -171,6 +171,8 @@ function PlayerView({ id, token }: { id: string; token: string }) {
       </button>
     </nav>
     {data?.ended && <p className="room-hint" role="status">This game has ended.</p>}
+    {data?.approved && !data.ended && data.phase === 'day' && data.dayVote &&
+      <p className="panel town-vote" role="status">Voting on <strong>{data.dayVote.player}</strong></p>}
     {error && <p className="room-error" role="alert">{error.message}</p>}
     {error instanceof RoomError && error.status === 401 && <button type="button" className="button" onClick={() => {
       localStorage.removeItem(tokenKey(id, false));

@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import { localGameKey } from './utils/gameSave';
 import { allCharacters, allTraits } from './components/Game';
 import {
-  assignPlayers, choose, chooseFor, clickButton, prompt, record, results, savedGame, shareUnused,
+  assignPlayers, choose, chooseByLabel, chooseFor, clickButton, openDay, prompt, record, results, savedGame, shareUnused,
 } from './testUtils/game';
 
 beforeEach(() => localStorage.removeItem(localGameKey));
@@ -55,17 +55,14 @@ test('keeps a roster row editable while its assignment changes the active filter
   expect(screen.queryByRole('textbox', { name: 'Gravekeeper player' })).not.toBeInTheDocument();
 });
 
-test('requires three unused roles before generating player and villain messages', () => {
+test('requires three unused roles in the Villain card before generating their message', () => {
   render(<App />);
   assignPlayers({ Gravekeeper: 'Alice', 'Mad Magician': 'Morgan', Spy: 'Sam' });
   shareUnused('Oracle', 'Bedmaker');
   clickButton('Start');
-  expect(screen.getByText('Must share three Townsfolk with Villain')).toBeVisible();
-
-  clickButton('Players');
-  shareUnused('Hero');
-  clickButton('Start');
   expect(prompt('Gravekeeper').getByText(/You are the Gravekeeper/)).toBeVisible();
+  expect(screen.queryByText(/Sam is your Minion/)).not.toBeInTheDocument();
+  fireEvent.click(within(screen.getByRole('region', { name: 'Villain bluffs' })).getByRole('checkbox', { name: 'Hero' }));
   expect(screen.getByText(/Morgan is your Villain/)).toBeVisible();
   expect(screen.getByText(/Sam is your Minion.*Bedmaker, Hero, Oracle/)).toBeVisible();
 });
@@ -178,11 +175,11 @@ test('automatically restores opening choices and night state when the app reopen
   clickButton('Start');
   chooseFor('Fortune Teller', 'Ollie');
   clickButton('Night');
-  choose(screen.getAllByRole('combobox')[0], 'Alice');
   chooseFor('Fortune Teller', 'Ollie');
   chooseFor('Fortune Teller', 'Alice', 1);
-  const saved = savedGame();
+  const saved = JSON.stringify({ ...JSON.parse(savedGame()), executedToday: 'Alice' });
   unmount();
+  localStorage.setItem(localGameKey, saved);
 
   render(<App />);
   expect(record('Gravekeeper').getByRole('textbox')).toHaveValue('Alice');
@@ -205,13 +202,14 @@ test('automatically restores opening choices and night state when the app reopen
 test('waits for the Poisoner before reporting the executed role to the Gravekeeper', () => {
   render(<App />);
   assignPlayers({ Gravekeeper: 'Gina', Oracle: 'Ollie', Poisoner: 'Pat' });
-  clickButton('Night');
-  choose(screen.getAllByRole('combobox')[0], 'Ollie');
+  openDay();
+  chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Ollie');
+  clickButton('Finish day');
   expect(prompt('Gravekeeper').getByText('Must wait for poisoner')).toBeVisible();
   expect(results().getByText('Must wait for poisoner')).toBeVisible();
   chooseFor('Poisoner', 'Pat');
   expect(prompt('Gravekeeper').getByText(/Ollie, who was executed today, was the Oracle/)).toBeVisible();
-  expect(results().getByText('Executed Today')).toBeVisible();
+  expect(results().getByText('No deaths to record.')).toBeVisible();
 });
 
 test('lists a villain victim, adds their Grandparent, and lets the storyteller record the deaths', () => {
@@ -260,14 +258,23 @@ test('counts the dead Recluse and dead minion for the Dreamer, and excludes livi
   expect(screen.queryByText('Spy:', { exact: true })).not.toBeInTheDocument();
 });
 
-test.each([
-  ['living', /One last day/],
-  ['dead', /The Villain was executed/],
-] as const)('reports the correct villain execution outcome with a %s Mastermind', (status, outcome) => {
+test('opens the final day after executing the Villain with a living Mastermind', () => {
   render(<App />);
   assignPlayers({ 'Mad Magician': 'Morgan', Mastermind: 'Max', Spy: 'Sam' });
-  if (status === 'dead') fireEvent.click(record('Mastermind').getByRole('checkbox', { name: 'Killed' }));
-  clickButton('Night');
-  choose(screen.getAllByRole('combobox')[0], 'Morgan');
-  expect(screen.getByRole('heading', { name: outcome })).toBeVisible();
+  openDay();
+  chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Morgan');
+  clickButton('Finish day');
+  expect(screen.getByText('The Mastermind’s final day is next.')).toBeVisible();
+  clickButton('Finish night');
+  expect(screen.getByText(/The Mastermind has one final day/)).toBeVisible();
+});
+
+test('ends the game after executing the Villain with a dead Mastermind', () => {
+  render(<App />);
+  assignPlayers({ 'Mad Magician': 'Morgan', Mastermind: 'Max', Spy: 'Sam' });
+  fireEvent.click(record('Mastermind').getByRole('checkbox', { name: 'Killed' }));
+  openDay();
+  chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Morgan');
+  clickButton('Finish day');
+  expect(screen.getByText('Game over! The good team wins.')).toBeVisible();
 });

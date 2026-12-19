@@ -103,7 +103,12 @@ function town(room) {
   for (const seat of room.seats) {
     if (seat.approved && !rows.has(nameKey(seat.name))) rows.set(nameKey(seat.name), { name: seat.name, killed: false, finalVoteUsed: false });
   }
-  return { phase: room.phase, turn: room.turn, gameMaster: gameMaster(room), players: [...rows.values()], ...(room.endedBy && { ended: true }) };
+  const day = room.phase === 'day' && !room.endedBy ? readSnapshot(room)?.day : undefined;
+  const vote = !day?.closed && typeof day?.activeVote === 'string' && Array.isArray(day.accusations)
+    ? day.accusations.find(entry => entry?.accuserId === day.activeVote && entry.voted === true) : undefined;
+  const target = typeof vote?.accusedId === 'string' && room.roster.find(player => player.id === vote.accusedId);
+  return { phase: room.phase, turn: room.turn, gameMaster: gameMaster(room), players: [...rows.values()],
+    ...(target && { dayVote: { player: target.name } }), ...(room.endedBy && { ended: true }) };
 }
 
 function privateEntry(room, seat) {

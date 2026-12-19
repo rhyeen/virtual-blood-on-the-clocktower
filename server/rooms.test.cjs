@@ -333,6 +333,25 @@ test('completed opening cannot be replayed and active opening keeps its turn', a
   assert.equal((await publish('night', 3, 2)).status, 200);
 });
 
+test('an active daytime vote exposes the accused and syncs spent final votes until night', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  await api(`${room}/seat`, { token: gm, body: { id: ada.seat, mode: 'approve' } });
+  const rows = roster.map(player => ({ ...player, id: player.name.toLowerCase() }));
+  const day = { accusations: [{ accuserId: 'morrow', accuser: 'Morrow', accusedId: 'evan', accused: 'Evan', voted: true }], activeVote: 'morrow' };
+  const update = { ...publication, phase: 'day', roster: rows, snapshot: JSON.stringify({ day }) };
+  assert.equal((await api(`${room}/publish`, { token: gm, body: update })).status, 200);
+  const phone = async () => (await api(`${room}/player`, ada)).data;
+  const during = await phone();
+  assert.deepEqual(during.dayVote, { player: 'Evan' });
+  assert.equal(during.day, undefined);
+  assert.equal(during.players.find(player => player.name === 'Ada').finalVoteUsed, true);
+  assert.equal((await api(`${room}/publish`, { token: gm, body: { ...update, phase: 'night', turn: 2, revision: 1 } })).status, 200);
+  assert.equal((await phone()).dayVote, undefined);
+  assert.equal((await phone()).players.find(player => player.name === 'Ada').finalVoteUsed, true);
+});
+
 test('actual alignment is private to the assigned player and updates when the GM changes stance', async t => {
   const api = await (await start(t))();
   const { room, gm } = await create(api);

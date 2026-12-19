@@ -23,14 +23,14 @@ interface Props {
   sharedRoom?: boolean;
   delivery?: DeliveryProps;
   onFinishNight?: () => void;
+  allowReset?: boolean;
   finishDisabled?: boolean;
   ravenkeeperChoice?: string;
   setRavenkeeperChoice: (player: PlayerUndef) => void;
   grandParentChoice: PlayerUndef;
   fortuneTellerRegisterChoice: PlayerUndef;
   townguardChoices: [PlayerUndef, PlayerUndef];
-  executedToday: PlayerUndef;
-  setExecutedToday: (player: PlayerUndef) => void;
+  execution?: { name: string; role?: string };
   bardChoices: [PlayerUndef, PlayerUndef];
   setBardChoices: (players: [PlayerUndef, PlayerUndef]) => void;
   drunkFromBardChoice: PlayerUndef;
@@ -269,9 +269,9 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   const waitForDrunks = waitForBard || waitForPoisoner;
 
   const gravekeeper = chs.find(c => c.role === 'Gravekeeper' && c.player);
-  if (gravekeeper && props.executedToday && isEligible(gravekeeper)) {
+  if (gravekeeper && props.execution?.role && isEligible(gravekeeper)) {
     prompts.push([gravekeeper, waitForDrunks ? waitForDrunks : <CopyText deliver="result" onCopy={copyText} text={`
-      ${props.executedToday}, who was executed today, was the ${charUndef(props.executedToday)?.role}.
+      ${props.execution.name}, who was executed today, was the ${props.execution.role}.
     `} />, undefined]);
   }
 
@@ -569,7 +569,6 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
 
   const reset = () => {
     props.onResolve();
-    props.setExecutedToday(undefined);
     props.setBardChoices([undefined, undefined]);
     props.setDrunkFromBardChoice(undefined);
     props.setFortuneTellerChoices([undefined, undefined]);
@@ -589,16 +588,9 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
 
   return (
     <div className="night-layout">
-      <section className="panel night-toolbar" aria-label="Night controls">
-        <label>
-          <span>Daytime execution</span>
-          <select className="storyTellerChoice" value={props.executedToday ?? NULL} onChange={e => props.setExecutedToday(selectPlayer(e))}>
-            <option value={NULL} key={NULL}>No execution</option>
-            {playerCharacters.map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
-          </select>
-        </label>
+      {(props.onFinishNight || props.allowReset) && <section className="panel night-toolbar" aria-label="Night controls">
         <button type="button" className="button" disabled={props.finishDisabled} onClick={reset}>{props.onFinishNight ? 'Finish night' : 'Reset Night Phase'}</button>
-      </section>
+      </section>}
       {night.verdict === 'last-day' && <h3 className="night-alert">One last day for the Mastermind to conquer!</h3>}
       {night.verdict === 'evil' && <h3 className="night-alert">Game over! {night.verdictReason === 'saint' && 'The Saint was executed! '}The evil team wins.</h3>}
       {night.verdict === 'good' && <h3 className="night-alert">Game over! {night.verdictReason === 'villain' && 'The Villain was executed! '}The good team wins.</h3>}

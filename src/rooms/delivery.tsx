@@ -7,9 +7,10 @@ export type DeliveryEntry = { name: string; messages: string[]; actions: Action[
 export type ResultDraft = { text: string; count?: number };
 export type PromptStep = {
   id: string; player: string; role: string; entries: DeliveryEntry[];
-  needsReply: boolean; selectedTargets: string[]; blocked?: string; gmWait?: string; result?: ResultDraft;
+  needsReply: boolean; selectedTargets: string[]; blocked?: string; beforeSend?: string; gmWait?: string; result?: ResultDraft; bluffRoles?: string[];
 };
-export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[] };
+export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[];
+  sentBluffs?: { stepId: string; roles: string[] } };
 export type DeliverPhase = (turn: number, steps: PromptStep[]) => void;
 export type DeliveryProps = {
   turn: number;
@@ -27,7 +28,7 @@ export type DeliveryProps = {
 };
 
 type DeliveryCard = {
-  recipient: Character | Trait; contents: ReactNode; impaired?: boolean; preparation?: string; gmWait?: string;
+  recipient: Character | Trait; contents: ReactNode; impaired?: boolean; preparation?: string; beforeSend?: string; gmWait?: string; bluffRoles?: string[];
 };
 
 type DeliveryNode = {
@@ -135,10 +136,12 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     const canAnswer = choices.every(choice => choice.options.length > 0) &&
       (choices.length < 2 || new Set(choices.flatMap(choice => choice.options)).size >= choices.length);
     const preparation = group.find(card => card.preparation)?.preparation;
+    const beforeSend = group.find(card => card.beforeSend)?.beforeSend;
     const blocked = preparation || (!canAnswer ? 'There are too few eligible targets for this action.' : undefined) ||
-      (!entries.length ? 'No private result is ready. Send a private ruling if needed.' : undefined);
+      (!entries.length && !beforeSend ? 'No private result is ready. Send a private ruling if needed.' : undefined);
     const selectedTargets = needsReply ? [] : choices.flatMap(choice => choice.value ?? []);
-    return [{ id, player, role, entries, needsReply, selectedTargets, blocked, gmWait: group.find(card => card.gmWait)?.gmWait, result }];
+    return [{ id, player, role, entries, needsReply, selectedTargets, blocked, beforeSend, gmWait: group.find(card => card.gmWait)?.gmWait, result,
+      bluffRoles: group.find(card => card.bluffRoles)?.bluffRoles }];
   }).sort((first, second) => order(first.role) - order(second.role));
 }
 

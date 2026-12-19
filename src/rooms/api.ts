@@ -1,7 +1,7 @@
 export type Phase = 'lobby' | 'opening' | 'night' | 'day';
 export type PublicPlayer = { id?: string; name: string; killed: boolean; finalVoteUsed: boolean };
 export type GamePhase = { phase: Phase; turn: number };
-export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact; ended?: boolean };
+export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact; ended?: boolean; dayVote?: { player: string } };
 export type Seat = { id: string; name: string; approved: boolean; awaitingPhone?: boolean };
 export type Contact = { id: string; name: string };
 export const storyteller: Contact = { id: 'storyteller', name: 'Storyteller' };

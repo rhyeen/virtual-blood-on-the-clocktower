@@ -1,9 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import App from './App';
 import { localGameKey } from './utils/gameSave';
 import { Character } from './entities/characters';
 import {
-  assignPlayers, choose, chooseFor, clickButton, prompt, record, results, savedGame, shareUnused,
+  assignPlayers, chooseByLabel, chooseFor, clickButton, openDay, prompt, record, results, savedGame, shareUnused,
 } from './testUtils/game';
 
 beforeEach(() => localStorage.removeItem(localGameKey));
@@ -37,20 +37,55 @@ describe('gameplay and save regressions', () => {
     expect(results().getByText(/Saved by Lucky/)).toBeVisible();
   });
 
-  test('commits an execution victory only after confirming the corresponding death', () => {
+  test('commits an execution victory when the storyteller finishes the day', () => {
     render(<App />);
     assignPlayers({ 'Mad Magician': 'Morgan', Spy: 'Sam' });
-    clickButton('Night');
-    const execution = screen.getByRole('combobox', { name: 'Daytime execution' });
-    choose(execution, 'Morgan');
-    expect(results().getByText('Executed Today')).toBeVisible();
-    clickButton('Reset Night Phase');
+    openDay();
+    chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Morgan');
     expect(JSON.parse(savedGame()).winner).toBeUndefined();
+    clickButton('Night');
+    expect(screen.getByText('Live phase · Day')).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Player to execute' })).not.toBeInTheDocument();
 
-    choose(execution, 'Morgan');
-    fireEvent.click(results().getByRole('checkbox', { name: 'Killed' }));
-    clickButton('Reset Night Phase');
+    clickButton('Day');
+    clickButton('Finish day');
     expect(JSON.parse(savedGame()).winner).toBe('good');
+    expect(screen.getByText('Morgan was executed.')).toBeVisible();
+  });
+
+  test('keeps one accusation per living player for the day and preserves final votes across the night', () => {
+    const { unmount } = render(<App />);
+    assignPlayers({ Oracle: 'Ollie', Dreamer: 'Dana', Ravenkeeper: 'Rae' });
+    fireEvent.click(record('Ravenkeeper').getByRole('checkbox', { name: 'Killed' }));
+    openDay();
+    const accuser = screen.getByRole('combobox', { name: 'Accuser', exact: true });
+    expect(within(accuser).queryByRole('option', { name: 'Rae' })).not.toBeInTheDocument();
+    chooseByLabel(accuser, 'Ollie');
+    chooseByLabel(screen.getByRole('combobox', { name: 'Accused', exact: true }), 'Dana');
+    clickButton('Record accusation');
+    expect(within(accuser).queryByRole('option', { name: 'Ollie' })).not.toBeInTheDocument();
+    clickButton('Start vote on Dana from Ollie’s accusation');
+    expect(screen.getByText('Voting on')).toBeVisible();
+    clickButton('Use final vote for Rae');
+    clickButton('Start');
+    expect(screen.getByText('Live phase · Day')).toBeVisible();
+
+    unmount();
+    render(<App />);
+    clickButton('Day');
+    expect(screen.getByText('Voting on')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Undo final vote for Rae' })).toBeEnabled();
+    clickButton('Finish day');
+    expect(screen.getByText('Live phase · Night')).toBeVisible();
+    clickButton('Day');
+    expect(screen.getByText('Vote closed')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Record accusation' })).not.toBeInTheDocument();
+    clickButton('Night');
+    clickButton('Finish night');
+    expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
+    expect(screen.getByText('No accusations recorded.')).toBeVisible();
+    expect(within(screen.getByRole('combobox', { name: 'Accuser', exact: true })).getByRole('option', { name: 'Ollie' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Undo final vote for Rae' })).toBeEnabled();
   });
 
   test('does not wake a Ravenkeeper whose kill was blocked', () => {
@@ -94,45 +129,44 @@ describe('gameplay and save regressions', () => {
     expect(screen.getByRole('heading', { name: 'Ravenkeeper died!' })).toBeVisible();
   });
 
-  test('Lucky leaves executions and unblockable Assassin kills available to confirm', () => {
+  test('Lucky leaves executions and unblockable Assassin kills unprotected', () => {
     render(<App />);
     assignPlayers({ Oracle: 'Ollie', Lucky: 'Ollie', Assassin: 'Ash' });
     clickButton('Night');
-    choose(screen.getByRole('combobox', { name: 'Daytime execution' }), 'Ollie');
-    chooseFor('Assassin', 'Ash');
-    expect(results().getByText('Executed Today')).toBeVisible();
-    expect(results().getByRole('checkbox', { name: 'Killed' })).toBeEnabled();
-    clickButton('Reset Night Phase');
-
     chooseFor('Assassin', 'Ollie');
     expect(results().getByText('Assassinated')).toBeVisible();
     expect(results().queryByText(/Saved by Lucky/)).not.toBeInTheDocument();
     expect(results().getByRole('checkbox', { name: 'Killed' })).toBeEnabled();
+    openDay();
+    chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Ollie');
+    clickButton('Finish day');
+    clickButton('Players');
+    expect(record('Oracle').getByRole('checkbox', { name: 'Killed' })).toBeChecked();
   });
 
   test('does not wake a Ravenkeeper executed during the day', () => {
     render(<App />);
     assignPlayers({ Ravenkeeper: 'Rae' });
-    clickButton('Night');
-    choose(screen.getByRole('combobox', { name: 'Daytime execution' }), 'Rae');
-
-    expect(results().getByText('Executed Today')).toBeVisible();
+    openDay();
+    chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Rae');
+    clickButton('Finish day');
+    expect(screen.getByRole('heading', { name: 'Night phase' })).toBeVisible();
+    expect(results().getByText('No deaths to record.')).toBeVisible();
     expect(screen.queryByRole('heading', { name: 'Ravenkeeper died!' })).not.toBeInTheDocument();
   });
 
   test('enforces the Grim Reaper’s kill restriction after a daytime execution', () => {
     render(<App />);
     assignPlayers({ 'Grim Reaper': 'Gray', Spy: 'Sam', Oracle: 'Ollie', Hero: 'Hale' });
-    clickButton('Night');
+    openDay();
+    chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Ollie');
+    clickButton('Finish day');
     chooseFor('Hero', 'Sam');
-    chooseFor('Grim Reaper', 'Hale');
-    expect(results().getByText('Killed by Villain')).toBeVisible();
-    choose(screen.getByRole('combobox', { name: 'Daytime execution' }), 'Ollie');
 
     expect(prompt('Grim Reaper').getByText(/you cannot kill tonight/)).toBeVisible();
     expect(prompt('Grim Reaper').queryByRole('combobox')).not.toBeInTheDocument();
     expect(results().queryByText('Killed by Villain')).not.toBeInTheDocument();
-    expect(results().getByText('Executed Today')).toBeVisible();
+    expect(results().getByText('No deaths to record.')).toBeVisible();
   });
 
   test('ends Townguard protection when the Townguard dies', () => {

@@ -6,8 +6,8 @@ export const MAX_BLUFF_ROLES = 3;
 interface Props {
   choices: { character: Character; index: number }[];
   selectedCount: number;
-  villain?: string;
-  sharedRoom: boolean;
+  villain: string;
+  locked?: boolean;
   onChange: (index: number, checked: boolean) => void;
   send?: { key: string; disabled: boolean; toPhone: () => Promise<void> };
 }
@@ -33,28 +33,25 @@ export function SendBluffsButton({ recipient, disabled, send }: { recipient: str
   </div>;
 }
 
-export function BluffRoles({ choices, selectedCount, villain, sharedRoom, onChange, send }: Props) {
+export function BluffRoles({ choices, selectedCount, villain, locked, onChange, send }: Props) {
   return (
-    <section className="panel bluff-panel" aria-labelledby="bluffs-title">
-      <div className="panel-heading">
+    <section className="bluff-panel" aria-labelledby="bluffs-title">
+      <div className="bluff-heading">
         <div>
-          <h2 id="bluffs-title">Villain bluffs</h2>
-          <p>{sharedRoom ? 'Choose up to three unused good roles.' : 'Choose three unused good roles.'} {villain
-            ? sharedRoom ? send ? `Send the list privately to ${villain} at any time.` : `Approve ${villain}’s phone to send the list.`
-              : `The list appears in ${villain}’s opening message.`
-            : 'Assign a Villain on Players to give these roles a recipient.'}</p>
+          <h3 id="bluffs-title">Villain bluffs</h3>
+          <p>{locked ? `These roles went into ${villain}’s opening message.` : 'Choose three unused good roles for the opening message.'}</p>
         </div>
         <span className="panel-count" aria-label={`${selectedCount} of ${MAX_BLUFF_ROLES} bluff roles selected`}>{selectedCount}/{MAX_BLUFF_ROLES}</span>
       </div>
-      {choices.length ? <div className="bluff-choices" role="group" aria-label="Unused good roles">
+      {!locked && (choices.length ? <div className="bluff-choices" role="group" aria-label="Unused good roles">
         {choices.map(({ character, index }) => <label className="bluff-choice" key={index}>
           <input type="checkbox" checked={character.sharedWithVillainIfUnused}
             disabled={!character.sharedWithVillainIfUnused && selectedCount >= MAX_BLUFF_ROLES}
             onChange={event => onChange(index, event.target.checked)} />
           <span>{character.role}</span>
         </label>)}
-      </div> : <p className="empty-state">No unused good roles are available.</p>}
-      {villain && send && <div className="bluff-panel-actions"><SendBluffsButton key={send.key} recipient={villain} disabled={send.disabled} send={send.toPhone} /></div>}
+      </div> : <p className="empty-state">No unused good roles are available.</p>)}
+      {send && <div className="bluff-panel-actions"><SendBluffsButton key={send.key} recipient={villain} disabled={send.disabled} send={send.toPhone} /></div>}
     </section>
   );
 }

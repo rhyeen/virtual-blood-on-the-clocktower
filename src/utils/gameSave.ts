@@ -1,6 +1,8 @@
 import { Character, CharacterType, Trait } from '../entities/characters';
 import type { PromptProgress } from '../rooms/delivery';
 import { legacyPlayers, nameKey, PlayerState } from '../engine/players';
+import { DayState, emptyDay } from '../engine/day';
+import type { GamePhase } from '../rooms/api';
 
 export const localGameKey = 'clocktower:offline-game';
 
@@ -31,6 +33,8 @@ type GameSave = Record<typeof singleChoices[number], Player> &
     dayStartedWithDeaths?: string[];
     roleHandoff?: RoleHandoff;
     promptProgress?: PromptProgress;
+    day: DayState;
+    localPhase?: GamePhase;
   };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,6 +55,29 @@ function readFlag(value: unknown, fallback = false): boolean {
 
 const stringList = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string');
 
+function readDay(value: unknown): DayState {
+  if (!isRecord(value) || !Array.isArray(value.accusations)) return emptyDay;
+  const accusations: DayState['accusations'] = [];
+  for (const entry of value.accusations) {
+    if (isRecord(entry) && typeof entry.accuserId === 'string' && typeof entry.accusedId === 'string' &&
+      typeof entry.accuser === 'string' && typeof entry.accused === 'string' && !accusations.some(row => row.accuserId === entry.accuserId)) {
+      accusations.push({ accuserId: entry.accuserId, accuser: entry.accuser, accusedId: entry.accusedId, accused: entry.accused, voted: entry.voted === true || undefined });
+    }
+  }
+  const execution = value.executed;
+  const executed = isRecord(execution) && typeof execution.id === 'string' && typeof execution.name === 'string'
+    ? { id: execution.id, name: execution.name, role: typeof execution.role === 'string' ? execution.role : undefined } : undefined;
+  return { accusations, executed, execution: typeof value.execution === 'string' ? value.execution : undefined,
+    poisoned: typeof value.poisoned === 'string' ? value.poisoned : undefined, closed: value.closed === true || undefined,
+    activeVote: !value.closed ? accusations.find(entry => entry.voted && entry.accuserId === value.activeVote)?.accuserId : undefined };
+}
+
+function readLocalPhase(value: unknown): GamePhase | undefined {
+  if (!isRecord(value) || typeof value.turn !== 'number' || !Number.isSafeInteger(value.turn) || value.turn < 0) return undefined;
+  const { phase, turn } = value;
+  if (phase === 'lobby' || phase === 'opening' || phase === 'day' || phase === 'night') return { phase, turn };
+}
+
 function readPromptProgress(value: unknown): PromptProgress | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value) || typeof value.turn !== 'number' || !Number.isSafeInteger(value.turn) || value.turn < 0 ||
@@ -59,8 +86,11 @@ function readPromptProgress(value: unknown): PromptProgress | undefined {
     (value.deadAtStart !== undefined && !stringList(value.deadAtStart))) {
     throw new Error('The prompt queue in this save is invalid.');
   }
+  const bluffs = value.sentBluffs;
+  const sentBluffs = isRecord(bluffs) && typeof bluffs.stepId === 'string' && stringList(bluffs.roles)
+    ? { stepId: bluffs.stepId, roles: bluffs.roles } : undefined;
   return { turn: value.turn, sent: value.sent, skipped: value.skipped, current: value.current,
-    deadAtStart: value.deadAtStart, legacy: readFlag(value.legacy) };
+    deadAtStart: value.deadAtStart, legacy: readFlag(value.legacy), sentBluffs };
 }
 
 function readRow(value: unknown) {
@@ -157,5 +187,6 @@ export function parseGameSave(text: string): GameSave {
     luckyUsedBy, grimSurvivedBy, mastermindDay: readFlag(data.mastermindDay), offlineDeadAtStart, dayStartedWithDeaths, roleHandoff,
     winner: data.winner === 'good' || data.winner === 'evil' ? data.winner : undefined,
     promptProgress: readPromptProgress(data.promptProgress),
+    day: readDay(data.day), localPhase: readLocalPhase(data.localPhase),
   };
 }

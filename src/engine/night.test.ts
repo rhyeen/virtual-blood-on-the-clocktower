@@ -1,4 +1,4 @@
-import { resolveNight } from './night';
+import { resolveDayExecution, resolveNight } from './night';
 
 const person = (id: string, role: string, type = 'townsfolk', dead = false) => ({
   id, name: id, role, type, dead, good: type === 'townsfolk' || type === 'outsiderGood',
@@ -60,4 +60,17 @@ test('shares prompt eligibility for executed players and nights with a daytime d
   const death = resolveNight({ players, traits: [], choices: { villain: 'oracle' }, dayDeath: true });
   expect(death.waiting.villain).toBe(false);
   expect(death.outcomes).toEqual([]);
+});
+
+test('adjudicates a Day execution once and carries the Mastermind extension into the following day', () => {
+  const players = [person('grim', 'Grim Reaper', 'villain'), person('mastermind', 'Mastermind', 'outsiderEvil'), person('oracle', 'Oracle')];
+  const day = { players, traits: [], executed: 'grim', grimSurvivedBy: [], mastermindDay: false };
+  expect(resolveDayExecution(day)).toMatchObject({ died: false, secretlySurvives: true });
+  expect(resolveDayExecution({ ...day, grimSurvivedBy: ['grim'] })).toMatchObject({ died: true, verdict: 'last-day' });
+  expect(resolveDayExecution({ ...day, poisoned: 'grim' })).toMatchObject({ died: true, verdict: 'last-day' });
+  const night = resolveNight({ ...day, choices: { executed: 'grim' }, executionResolved: true, mastermindDay: true });
+  expect(night.outcomes).toEqual([]);
+  expect(night.verdict).toBeUndefined();
+  expect(resolveDayExecution({ ...day, executed: undefined, mastermindDay: true }).verdict).toBe('good');
+  expect(resolveDayExecution({ ...day, executed: 'oracle', mastermindDay: true }).verdict).toBe('evil');
 });
