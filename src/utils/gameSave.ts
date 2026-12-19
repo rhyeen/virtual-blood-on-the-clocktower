@@ -21,6 +21,7 @@ type GameSave = Record<typeof singleChoices[number], Player> &
     traits: Trait[];
     assassinUsed: boolean;
     heroUsed: boolean;
+    luckyUsedBy: string[];
     promptProgress?: PromptProgress;
   };
 
@@ -40,9 +41,10 @@ function readFlag(value: unknown, fallback = false): boolean {
   return value;
 }
 
+const stringList = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string');
+
 function readPromptProgress(value: unknown): PromptProgress | undefined {
   if (value === undefined) return undefined;
-  const stringList = (list: unknown): list is string[] => Array.isArray(list) && list.every(item => typeof item === 'string');
   if (!isRecord(value) || typeof value.turn !== 'number' || !Number.isSafeInteger(value.turn) || value.turn < 0 ||
     !stringList(value.sent) || !stringList(value.skipped) ||
     (value.current !== undefined && typeof value.current !== 'string') ||
@@ -91,6 +93,15 @@ export function parseGameSave(text: string): GameSave {
     });
   });
   const traits = data.traits.map((value: unknown) => Trait.build(readRow(value)));
+  const lucky = traits.find(trait => trait.role === 'Lucky');
+  if (lucky) lucky.includeInGame = true;
+  else {
+    const enabled = new Trait('Lucky', true);
+    enabled.randomNumber = 1 + Math.max(0, ...[...characters, ...traits].map(entry => entry.randomNumber));
+    traits.push(enabled);
+  }
+  const luckyUsedBy = data.luckyUsedBy ?? [];
+  if (!stringList(luckyUsedBy)) throw new Error('The Lucky trait history in this save is invalid.');
   const choices = {} as Pick<GameSave, typeof singleChoices[number] | typeof pairedChoices[number]>;
   for (const key of singleChoices) choices[key] = readPlayer(data[key]);
   for (const key of pairedChoices) {
@@ -103,6 +114,7 @@ export function parseGameSave(text: string): GameSave {
   return {
     ...choices, characters, traits,
     assassinUsed: readFlag(data.assassinUsed), heroUsed: readFlag(data.heroUsed),
+    luckyUsedBy,
     promptProgress: readPromptProgress(data.promptProgress),
   };
 }

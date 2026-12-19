@@ -48,6 +48,52 @@ describe('gameplay and save regressions', () => {
     expect(screen.queryByRole('heading', { name: 'Ravenkeeper died!' })).not.toBeInTheDocument();
   });
 
+  test('restores older rooms with Lucky and spends the protection on the first eligible night death', () => {
+    const { unmount } = render(<App />);
+    assignPlayers({ Ravenkeeper: 'Rae', 'Mad Magician': 'Morgan', Spy: 'Sam' });
+    const save = JSON.parse(savedGame());
+    save.traits = save.traits.filter(({ role }: { role: string }) => role !== 'Lucky');
+    delete save.luckyUsedBy;
+    const usedDrawNumbers = [...save.characters, ...save.traits].map(({ randomNumber }) => randomNumber);
+    unmount();
+    localStorage.setItem(localGameKey, JSON.stringify(save));
+
+    const { unmount: closeReopenedGame } = render(<App />);
+    assignPlayers({ Lucky: 'Rae' });
+    const lucky = JSON.parse(savedGame()).traits.find(({ role }: { role: string }) => role === 'Lucky');
+    expect(usedDrawNumbers).not.toContain(lucky.randomNumber);
+    clickButton('Night');
+    chooseFor('Mad Magician', 'Rae');
+    expect(results().getByText(/Saved by Lucky/)).toBeVisible();
+    expect(results().getByRole('checkbox', { name: 'Killed' })).toBeDisabled();
+    expect(screen.queryByRole('heading', { name: 'Ravenkeeper died!' })).not.toBeInTheDocument();
+    clickButton('Reset Night Phase');
+    closeReopenedGame();
+
+    render(<App />);
+    clickButton('Night');
+    chooseFor('Mad Magician', 'Rae');
+    expect(results().getByText('Killed by Villain')).toBeVisible();
+    expect(results().getByRole('checkbox', { name: 'Killed' })).toBeEnabled();
+    expect(screen.getByRole('heading', { name: 'Ravenkeeper died!' })).toBeVisible();
+  });
+
+  test('Lucky leaves executions and unblockable Assassin kills available to confirm', () => {
+    render(<App />);
+    assignPlayers({ Oracle: 'Ollie', Lucky: 'Ollie', Assassin: 'Ash' });
+    clickButton('Night');
+    choose(screen.getByRole('combobox', { name: 'Daytime execution' }), 'Ollie');
+    chooseFor('Assassin', 'Ash');
+    expect(results().getByText('Executed Today')).toBeVisible();
+    expect(results().getByRole('checkbox', { name: 'Killed' })).toBeEnabled();
+    clickButton('Reset Night Phase');
+
+    chooseFor('Assassin', 'Ollie');
+    expect(results().getByText('Assassinated')).toBeVisible();
+    expect(results().queryByText(/Saved by Lucky/)).not.toBeInTheDocument();
+    expect(results().getByRole('checkbox', { name: 'Killed' })).toBeEnabled();
+  });
+
   test('does not wake a Ravenkeeper executed during the day', () => {
     render(<App />);
     assignPlayers({ Ravenkeeper: 'Rae' });

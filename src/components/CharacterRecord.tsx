@@ -1,8 +1,9 @@
-import { FunctionComponent, ReactElement, useId } from 'react';
+import { Fragment, FunctionComponent, ReactElement, useId } from 'react';
 import { Character } from '../entities/characters';
 import { Seat } from '../rooms/api';
 import { roleDescription } from '../rooms/reference';
 import { PlayerAssignment } from './PlayerAssignment';
+import { RosterDetailsButton } from './RosterDetailsButton';
 
 interface Props {
   character: Character;
@@ -22,7 +23,8 @@ export const CharacterRecord: FunctionComponent<Props> = ({ character, update, t
   return (
     <div className={killOnly ? 'outcome-row' : 'character-row'} data-alignment={character.type} data-killed={character.killed}>
       {!killOnly && <span className="draw-number">{character.randomNumber}</span>}
-      <div id={roleId} className="character-name" title={roleDescription(character.role)}>{character.role}</div>
+      {killOnly ? <div id={roleId} className="character-name" title={roleDescription(character.role)}>{character.role}</div>
+        : <RosterDetailsButton id={roleId} role={character.role} className="character-name" />}
       {killOnly ? <div className="outcome-player">{character.player}</div> : (
         <div className="character-player">
           <PlayerAssignment label={`${character.role} player`} name={character.player} seats={seats} assignedNames={assignedNames}
@@ -32,7 +34,9 @@ export const CharacterRecord: FunctionComponent<Props> = ({ character, update, t
             updated.sharedWithVillainIfUnused = false;
             update(updated);
           }} />
-          {!!traits?.length && <span className="row-traits">Traits · {traits.join(', ')}</span>}
+          {!!traits?.length && <div className="row-traits">Traits · {traits.map((trait, index) => <Fragment key={trait}>
+            {index > 0 && ', '}<RosterDetailsButton role={trait} />
+          </Fragment>)}</div>}
         </div>
       )}
       <label className="record-check">

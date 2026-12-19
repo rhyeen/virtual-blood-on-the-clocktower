@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { Contact, Credentials, DirectMessage, MessageMode, PlayerRoom, roomRequest, Seat } from './api';
+import { Contact, Credentials, DirectMessage, GmRoom, MessageMode, PlayerRoom, roomRequest, Seat } from './api';
 import { PlayerEntries, playerKey, SavedEntry } from './deductions';
 import { PlayerDialog } from './PlayerDialog';
 import { MessageTime } from './PlayerMessages';
@@ -123,6 +123,28 @@ export function ConversationList({ room, open }: { room: PlayerRoom; open: (cont
       <button type="button" onClick={() => open(contact)}>{contact.name}{attention > 0 && <span className="message-count" aria-label={`${attention} messages need attention`}>{attention}</span>}</button>
     </li>)}</ul> : <p className="empty-state">Choose a name in Town to send a message.</p>}
   </section>;
+}
+
+export function StorytellerMessageAlert({ auth, room, paused, reply }: {
+  auth: Credentials; room: GmRoom; paused: boolean; reply: (recipient: string) => void;
+}) {
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const message = room.directMessages?.find(item => item.to.id === room.gameMaster.id && !item.seenAt && !dismissed.has(item.id));
+  if (paused || !message) return null;
+  const canReply = room.seats.some(seat => seat.id === message.from.id && seat.approved);
+  const close = () => {
+    setDismissed(current => new Set(current).add(message.id));
+    void roomRequest(`/${auth.id}/message-read`, auth.token, { id: message.id }).catch(() => {});
+  };
+  return <PlayerDialog key={message.id} title={`Message from ${message.from.name}`} close={close} alert>
+    <p className="private-message">{message.body}</p>
+    {canReply && <div className="dialog-actions">
+      <button type="button" className="button button-accent" onClick={() => {
+        close();
+        reply(message.from.id);
+      }}>Reply</button>
+    </div>}
+  </PlayerDialog>;
 }
 
 export function StorytellerMessages({ auth, gameMaster, seats, messages, initialRecipient = '', close }: {

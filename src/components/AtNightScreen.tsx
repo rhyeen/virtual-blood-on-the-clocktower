@@ -5,6 +5,7 @@ import { hasDistinctPlayers } from '../utils/playerChoices';
 import { CharacterRecord } from './CharacterRecord';
 import { CopyFeedback, PromptCard } from './PromptCard';
 import { CopyText } from './CopyText';
+import { playerNameKey } from './PlayerAssignment';
 import { StorytellerText } from './StorytellerText';
 
 type PlayerUndef = string | undefined;
@@ -12,6 +13,7 @@ type CharUndef = Character | undefined;
 
 const NULL = '_NULL';
 const SKIP = '~~~Skip~~~';
+const luckySurvival = 'NO KILL! Saved by Lucky';
 const nightOrder = ['Evil Twin', 'Poisoner', 'Assassin', 'Bard', 'Spy', 'Gravekeeper', 'Fortune Teller',
   'Hero', 'Cleric', 'Mad Magician', 'Grim Reaper', 'Vampire', 'Dreamer', 'Bedmaker', 'Ravenkeeper'];
 
@@ -58,6 +60,8 @@ interface Props {
   markAssassinUsed: () => void;
   heroUsed: boolean;
   markHeroUsed: () => void;
+  luckyUsedBy: string[];
+  markLuckyUsed: (player: string) => void;
   bedmakerChoices: [PlayerUndef, PlayerUndef];
   setBedmakerChoices: (players: [PlayerUndef, PlayerUndef]) => void;
   updateCharacter: (character: Character) => void;
@@ -571,6 +575,15 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
 
   const getResultingDeaths = () => {
     const deadPlayers: [player: string, note: string][] = [];
+    const lucky = trs.find(trait => trait.role === 'Lucky')?.player;
+    const luckyKey = lucky && playerNameKey(lucky);
+    const protectLucky = (outcome: [string, string]): [string, string] => {
+      const [player, note] = outcome;
+      if (!luckyKey || playerNameKey(player) !== luckyKey || props.luckyUsedBy.includes(luckyKey) ||
+        player === props.executedToday || note.startsWith('NO KILL!')) return outcome;
+      const deadAtStart = props.delivery?.progress?.deadAtStart?.some(name => playerNameKey(name) === luckyKey) ?? charUndef(player)?.killed;
+      return deadAtStart ? outcome : [player, luckySurvival];
+    };
     if (props.executedToday) {
       deadPlayers.push([props.executedToday, 'Executed Today'])
     }
@@ -621,11 +634,12 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
       villainKill[1] = 'NO KILL!  Villain stopped by Townguard';
     }
     if (villainKill) {
+      villainKill = protectLucky(villainKill);
       deadPlayers.push(villainKill);
       if (villainKill[0] === props.grandParentChoice && !villainKill[1].startsWith('NO KILL!')) {
         const grandparentPlayer = chs.find(c => c.role === 'Grandparent')?.player;
         if (grandparentPlayer) {
-          deadPlayers.push([grandparentPlayer, 'Villain killed grandchild']);
+          deadPlayers.push(protectLucky([grandparentPlayer, 'Villain killed grandchild']));
         } else {
           console.error('grandchild killed but could not find grandparent');
         }
@@ -667,6 +681,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   const reset = () => {
     if (assassination) props.markAssassinUsed();
     if (heroStoppedVillain(villain?.player)) props.markHeroUsed();
+    const savedByLucky = outcomes.find(([, note]) => note === luckySurvival)?.[0];
+    if (savedByLucky) props.markLuckyUsed(savedByLucky);
     props.setExecutedToday(undefined);
     props.setBardChoices([undefined, undefined]);
     props.setDrunkFromBardChoice(undefined);

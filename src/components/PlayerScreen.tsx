@@ -68,12 +68,18 @@ export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, upd
   );
 };
 
-export const TraitPanel: FunctionComponent<{ traits: Trait[]; seats?: Seat[]; updateTrait: (index: number, trait: Trait) => void }> = ({ traits, seats, updateTrait }) => (
-  <section className="panel traits" aria-labelledby="traits-title">
+export const TraitPanel: FunctionComponent<{
+  traits: Trait[]; players: Character[]; seats?: Seat[]; updateTrait: (index: number, trait: Trait) => void;
+}> = ({ traits, players, seats, updateTrait }) => {
+  const playerRoles = new Map<string, string>();
+  for (const { player, role } of players) {
+    if (player) playerRoles.set(playerNameKey(player), role);
+  }
+  return <section className="panel traits" aria-labelledby="traits-title">
     <div className="panel-heading">
       <div><h2 id="traits-title">Traits</h2><p>Assign traits to players by name.</p></div>
       <span className="panel-count" aria-label={`${traits.filter(trait => trait.player).length} assigned traits`}>{traits.filter(trait => trait.player).length}/{traits.length}</span>
     </div>
-    {traits.map((trait, index) => <TraitRecord key={index} trait={trait} seats={seats} update={updated => updateTrait(index, updated)} />)}
-  </section>
-);
+    {traits.map((trait, index) => <TraitRecord key={index} trait={trait} seats={seats} playerRoles={playerRoles} update={updated => updateTrait(index, updated)} />)}
+  </section>;
+};

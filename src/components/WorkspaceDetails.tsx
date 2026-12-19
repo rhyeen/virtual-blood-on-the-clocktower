@@ -1,4 +1,7 @@
 import { Character, characterGroups, Trait } from '../entities/characters';
+import { Seat } from '../rooms/api';
+import { playerNameKey } from './PlayerAssignment';
+import { RosterDetailsButton } from './RosterDetailsButton';
 
 export function RoleBalance({ players }: { players: Character[] }) {
   return (
@@ -16,23 +19,31 @@ export function RoleBalance({ players }: { players: Character[] }) {
   );
 }
 
-export function PlayerReference({ players, traits }: { players: Character[]; traits: Trait[] }) {
+export function PlayerReference({ players, traits, seats }: { players: Character[]; traits: Trait[]; seats?: Seat[] }) {
+  const roster = new Map<string, { name: string; character?: Character }>();
+  for (const character of players) {
+    if (character.player) roster.set(playerNameKey(character.player), { name: character.player.trim(), character });
+  }
+  for (const seat of seats ?? []) {
+    const key = playerNameKey(seat.name);
+    if (seat.approved && !roster.has(key)) roster.set(key, { name: seat.name });
+  }
   return (
     <section className="panel reference-panel" aria-labelledby="reference-title">
-      <div className="panel-heading"><div><h2 id="reference-title">Player reference</h2><p>Roles, traits, and life status at a glance.</p></div></div>
-      {players.length ? <ul className="reference-list">
-        {players.map((character, index) => {
-          const assignedTraits = traits.filter(trait => trait.player === character.player);
+      <div className="panel-heading"><div><h2 id="reference-title">Town roster</h2><p>Select a player to read their role and traits.</p></div></div>
+      {roster.size ? <ul className="reference-list">
+        {Array.from(roster, ([key, { name, character }]) => {
+          const assignedTraits = traits.filter(trait => trait.player && playerNameKey(trait.player) === key).map(trait => trait.role);
           return (
-            <li key={index} data-alignment={character.type}>
+            <li key={key} data-alignment={character?.type}>
               <div>
-                <strong>{character.player}</strong>
-                <span className="reference-role"><span className="alignment-dot" aria-hidden="true" />{character.role}</span>
-                {!!assignedTraits.length && <span className="row-traits">Traits · {assignedTraits.map(trait => trait.role).join(', ')}</span>}
+                <RosterDetailsButton role={character?.role ?? ''} player={name} traits={assignedTraits} className="character-name" />
+                <span className="reference-role"><span className="alignment-dot" aria-hidden="true" />{character?.role ?? 'Unassigned'}</span>
+                {!!assignedTraits.length && <span className="row-traits">Traits · {assignedTraits.join(', ')}</span>}
               </div>
               <div className="reference-status">
-                <span className="life-state" data-dead={character.killed}>{character.killed ? 'Dead' : 'Alive'}</span>
-                {character.killed && <span>{character.finalVoteUsed ? 'Final vote used' : 'Final vote available'}</span>}
+                <span className="life-state" data-dead={character?.killed}>{character?.killed ? 'Dead' : 'Alive'}</span>
+                {character?.killed && <span>{character.finalVoteUsed ? 'Final vote used' : 'Final vote available'}</span>}
               </div>
             </li>
           );

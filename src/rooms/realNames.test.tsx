@@ -13,7 +13,7 @@ function Roster({ seats }: { seats: Seat[] }) {
   return <>
     <PlayerScreen characters={characters} traits={[trait]} seats={seats}
       updateCharacter={(index, updated) => setCharacters(current => current.map((character, i) => i === index ? updated : character))} />
-    <TraitPanel traits={[trait]} seats={seats} updateTrait={() => {}} />
+    <TraitPanel traits={[trait]} players={characters} seats={seats} updateTrait={() => {}} />
   </>;
 }
 
@@ -36,13 +36,16 @@ test('joined real names populate the GM’s role and trait selectors without dup
   expect(oracle).toHaveValue('Jordan Reyes');
   const spy = screen.getByRole('combobox', { name: 'Spy player' });
   expect(within(spy).getByRole('option', { name: 'Jordan Reyes · already assigned' })).toBeDisabled();
-  expect(within(screen.getByRole('combobox', { name: 'Saint trait player' })).getByRole('option', { name: /Jordan Reyes/ })).toBeEnabled();
+  const saint = within(screen.getByRole('combobox', { name: 'Saint trait player' }));
+  expect(saint.getByRole('option', { name: 'Jordan Reyes (Oracle) · approval pending', exact: true })).toBeEnabled();
 
   rerender(<Roster seats={[{ ...player, approved: true }]} />);
   expect(within(oracle).getByRole('option', { name: 'Jordan Reyes', exact: true })).toBeEnabled();
+  expect(saint.getByRole('option', { name: 'Jordan Reyes (Oracle)', exact: true })).toBeEnabled();
   expect(oracle).toHaveValue('Jordan Reyes');
   fireEvent.change(oracle, { target: { value: '' } });
   expect(within(spy).getByRole('option', { name: 'Jordan Reyes', exact: true })).toBeEnabled();
+  expect(saint.getByRole('option', { name: 'Jordan Reyes', exact: true })).toBeEnabled();
 });
 
 test('an imported assignment stays editable while its player has yet to join from a phone', () => {

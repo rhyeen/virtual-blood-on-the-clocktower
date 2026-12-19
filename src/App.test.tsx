@@ -18,7 +18,7 @@ test('deals every enabled character and trait its own number from one contiguous
   const numbers = [...characters, ...traits].map(({ randomNumber }) => randomNumber);
   expect(numbers.sort((a, b) => a - b)).toEqual(Array.from({ length: numbers.length }, (_, i) => i + 1));
   expect(screen.queryByText('Vampire', { exact: true })).not.toBeInTheDocument();
-  expect(screen.queryByText('Lucky', { exact: true })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'Lucky trait player' })).toBeVisible();
 });
 
 test('allows final votes for dead players and clears unused-role sharing when a role is assigned', () => {

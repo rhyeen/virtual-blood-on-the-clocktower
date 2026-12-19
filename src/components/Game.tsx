@@ -2,7 +2,7 @@ import { FunctionComponent, ReactElement, useCallback, useEffect, useRef, useSta
 import { Character, Trait } from '../entities/characters';
 import { Credentials, GamePhase, GmRoom, Phase, phaseTitle, roomPath, roomRequest, Seat } from '../rooms/api';
 import { PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
-import { StorytellerMessages } from '../rooms/DirectMessages';
+import { StorytellerMessageAlert, StorytellerMessages } from '../rooms/DirectMessages';
 import { CreateRoom, GmRoomPanel } from '../rooms/GmControls';
 import { PhaseIndicator } from '../rooms/PhaseIndicator';
 import { PromptQueue } from '../rooms/PromptQueue';
@@ -47,7 +47,7 @@ export const allTraits: Trait[] = [
   new Trait('Saint', true),
   new Trait('Recluse', true),
   new Trait('Drunk', true),
-  new Trait('Lucky', false),
+  new Trait('Lucky', true),
 ];
 
 type Screen = 'players' | 'startGame' | 'atNight';
@@ -89,6 +89,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const [ bedmakerChoices, setBedmakerChoices ] = useState<[PlayerUndef, PlayerUndef]>([undefined, undefined]);
   const [ assassinUsed, setAssassinUsed ] = useState(false);
   const [ heroUsed, setHeroUsed ] = useState(false);
+  const [luckyUsedBy, setLuckyUsedBy] = useState<string[]>([]);
   const [restoreError, setRestoreError] = useState('');
   const [localSaveError, setLocalSaveError] = useState('');
   const [localSnapshot] = useState(() => {
@@ -171,6 +172,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       unassigned.player = undefined;
       return unassigned;
     }));
+    setLuckyUsedBy(current => current.filter(name => !matches(name)));
     setPromptProgress(current => current.deadAtStart ? { ...current, deadAtStart: current.deadAtStart.filter(name => !matches(name)) } : current);
     if (index !== -1 && manualReply === JSON.stringify([characters[index].role, characters[index].player])) setManualReply(undefined);
     setRemovingPlayer(seat);
@@ -206,6 +208,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       bedmakerChoices,
       assassinUsed,
       heroUsed,
+      luckyUsedBy,
       ravenkeeperChoice,
       promptProgress: online ? promptProgress : undefined,
   });
@@ -235,6 +238,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     setBedmakerChoices(json.bedmakerChoices);
     setAssassinUsed(json.assassinUsed);
     setHeroUsed(json.heroUsed);
+    setLuckyUsedBy(json.luckyUsedBy);
     setRavenkeeperChoice(json.ravenkeeperChoice);
     if (json.promptProgress) setPromptProgress(json.promptProgress);
   }, []);
@@ -366,9 +370,9 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     <>
       {online && <GmRoomPanel auth={online.credentials} room={online.room} phase={live.phase} error={synced.error || online.connectionError}
         connected={synced.connected} removing={removingPlayer} onRemove={removePlayer} onMessage={seat => setMessagePanel({ recipient: seat.id })} />}
-      {screen === 'players'
-        ? <><TraitPanel traits={traits} seats={seats} updateTrait={updateTrait} /><RoleBalance players={players} /></>
-        : <PlayerReference players={players} traits={traits} />}
+      {screen === 'players' && <TraitPanel traits={traits} players={players} seats={seats} updateTrait={updateTrait} />}
+      <PlayerReference players={players} traits={traits} seats={seats} />
+      {screen === 'players' && <RoleBalance players={players} />}
     </>
   );
 
@@ -497,6 +501,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
               markAssassinUsed={() => setAssassinUsed(true)}
               heroUsed={heroUsed}
               markHeroUsed={() => setHeroUsed(true)}
+              luckyUsedBy={luckyUsedBy}
+              markLuckyUsed={name => setLuckyUsedBy(current => [...current, playerNameKey(name)])}
               bedmakerChoices={bedmakerChoices}
               setBedmakerChoices={setBedmakerChoices}
               updateCharacter={updateCharacterWithoutIndex}
@@ -507,6 +513,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       </main>
       {online && messagePanel && <StorytellerMessages auth={online.credentials} gameMaster={online.room.gameMaster} seats={online.room.seats}
         messages={online.room.directMessages || []} initialRecipient={messagePanel.recipient} close={() => setMessagePanel(undefined)} />}
+      {online && <StorytellerMessageAlert auth={online.credentials} room={online.room} paused={!!messagePanel}
+        reply={recipient => setMessagePanel({ recipient })} />}
     </div>
   );
 }

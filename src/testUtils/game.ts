@@ -6,7 +6,8 @@ export function clickButton(name: string) {
 }
 
 export function record(role: string) {
-  return within(screen.getByText(role, { exact: true }).parentElement!);
+  const field = screen.getByRole('textbox', { name: label => label === `${role} player` || label === `${role} trait player` });
+  return within(field.closest<HTMLElement>('.character-row, .trait-row')!);
 }
 
 export function assignPlayers(assignments: Record<string, string>) {
