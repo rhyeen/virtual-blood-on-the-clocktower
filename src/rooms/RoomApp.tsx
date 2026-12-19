@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { Game } from '../components/Game';
-import { Contact, GmRoom, Phase, PlayerRoom, PublicPlayer, RoomError, roomPath, roomRequest, storyteller, tokenKey } from './api';
-import { openingBluffRoles } from './bluffRoles';
+import { Contact, GmRoom, Phase, PlayerRoom, PublicPlayer, RoomError, roomPath, roomRequest, storyteller, tokenKey, Town } from './api';
+import { deliveredBluffRoles } from './bluffRoles';
 import { canAssignTo, ChangeGuess, Guesses, playerAssignments, playerKey, traitNames, useDeductions } from './deductions';
 import { Conversation, ConversationList, needsAttention, savedDirectMessage } from './DirectMessages';
 import { PlayerGuessControls, RoleGuessEditor } from './GuessControls';
@@ -48,7 +48,7 @@ function TownRoster({ room, players, guesses, bluffs, openPlayer, openRole, open
         const guess = own ? undefined : assignments.find(({ role }) => !traitNames.includes(role));
         const traits = assignments.filter(({ role }) => traitNames.includes(role));
         const role = own ? room?.role : guess?.role;
-        return <li key={player.name} data-self={own}>
+        return <li key={player.id ?? player.name} data-self={own}>
           <div className="public-name">
             <div className="town-role-line">
               <span className="contact-name">
@@ -124,10 +124,10 @@ function PlayerView({ id, token }: { id: string; token: string }) {
   const sheetContact = sheet?.kind === 'player' && data?.contacts.find(person => person.id !== storyteller.id &&
     playerKey(person.name) === playerKey(sheet.name));
   const inbox = data?.inbox || [];
-  const bluffs = isVillainRole(data?.role) ? openingBluffRoles(inbox) : [];
+  const bluffs = isVillainRole(data?.role) ? deliveredBluffRoles(inbox) : [];
   const unread = (message: PlayerRoom['inbox'][number]) => !message.response && !responded.includes(message.id);
   const pending = data?.ended ? [] : inbox.filter(unread);
-  const results = new Map(inbox.flatMap(message => message.kind === 'result' ? [[message.replyTo, message] as const] : []));
+  const results = new Map(inbox.flatMap(message => message.kind === 'result' && message.replyTo ? [[message.replyTo, message] as const] : []));
   const continuedChoice = inbox.find(message => {
     if (data?.ended || message.kind !== 'choice') return false;
     const result = results.get(message.id);
@@ -151,11 +151,12 @@ function PlayerView({ id, token }: { id: string; token: string }) {
   };
   const gameShowing = !!active && !gameSnoozed && !nightReminderShowing;
   const opening = openingInstructions(inbox);
-  const attentionCount = pending.length + (data?.directMessages?.filter(message => needsAttention(message, data.selfId)).length || 0);
+  const chatAttention = data && !data.ended ? data.directMessages.filter(message => needsAttention(message, data.selfId)).length : 0;
+  const attentionCount = pending.length + chatAttention;
   const needsReply = (sender?: string) => !data?.ended && data?.directMessages?.some(message => message.from.id === sender && message.to.id === data.selfId &&
     message.mode !== 'optional' && !message.response);
   const chatSnoozed = chatReminder.reminder && needsReply(chatReminder.reminder.item.id);
-  const chatShowing = !!(data?.approved && !data.ended && contact && !nightReminderShowing && !gameShowing && !(chatSnoozed && chatReminder.reminder?.item.id === contact.id));
+  const chatShowing = !!(data?.approved && contact && !nightReminderShowing && !gameShowing && !(chatSnoozed && chatReminder.reminder?.item.id === contact.id));
   const openContact = (player: Contact) => {
     if (chatReminder.reminder?.item.id === player.id) chatReminder.restore();
     else setContact(player);
@@ -184,7 +185,7 @@ function PlayerView({ id, token }: { id: string; token: string }) {
       openCategory={(name, summary) => setSheet({ kind: 'info', name, summary })}
       guesses={guesses} known={known} players={playerNames} hideExcluded={deductions.hideExcluded} setHideExcluded={deductions.setHideExcluded} />}
     {tab === 'history' && <div className="player-history">
-      {data?.approved && !data.ended && <ConversationList room={data} open={openContact} />}
+      {data?.approved && <ConversationList room={data} open={openContact} />}
       <MessageHistory room={data} />
       <SavedPlayerEntries drafts={deductions.drafts} sent={deductions.sent.filter(entry => !liveEntries.some(live => live.id === entry.id))} />
     </div>}
@@ -201,7 +202,8 @@ function PlayerView({ id, token }: { id: string; token: string }) {
         ? data?.approved ? 'Waiting for the storyteller to assign your role.' : 'Waiting for storyteller approval.'
         : 'Click on the player’s name to assign a possible role.'}</p>}
       {sheet.kind === 'role' && <>
-        <RoleDetails role={sheet.name} opening={sheet.name === data?.role ? opening : undefined} />
+        <RoleDetails role={sheet.name} opening={sheet.name === data?.role ? opening : undefined}
+          alignment={sheet.name === data?.role ? data.alignment : undefined} />
         {sheet.edit && deductions.ready && !known.includes(sheet.name) && <RoleGuessEditor role={sheet.name} guess={guesses[sheet.name]}
           players={playerNames.filter(name => canAssignTo(sheet.name, name, data?.name))} change={changeGuess} />}
       </>}
@@ -236,8 +238,53 @@ function PlayerView({ id, token }: { id: string; token: string }) {
 function GmView({ id, token }: { id: string; token: string }) {
   const { data, error } = useRoom<GmRoom>(`/${id}/gm`, token);
   const [initial, setInitial] = useState<GmRoom>();
+  const handoffKey = `clocktower:${id}:new-game`;
+  const [nextId, setNextId] = useState(() => {
+    try { return sessionStorage.getItem(handoffKey) ?? undefined; } catch { return undefined; }
+  });
+  const [handoffError, setHandoffError] = useState('');
+  useEffect(() => {
+    if (!nextId) return;
+    let active = true;
+    let retry: ReturnType<typeof setTimeout>;
+    const endOldGame = async () => {
+      try {
+        try {
+          await roomRequest(`/${id}/end`, token, {});
+        } catch (failure) {
+          if (!(failure instanceof RoomError) || failure.status !== 401) throw failure;
+          const town = await roomRequest<Town>(`/${id}/town`);
+          if (!town.ended) throw failure;
+        }
+        if (!active) return;
+        try { sessionStorage.removeItem(handoffKey); } catch { /* The transition can finish without session storage. */ }
+        localStorage.removeItem(tokenKey(id, true));
+        window.location.replace(`${roomPath(nextId)}?gm=1`);
+      } catch (failure) {
+        if (!active) return;
+        if (failure instanceof RoomError && failure.status >= 400 && failure.status < 500) {
+          setHandoffError('The new room is ready, but the old room could not be ended.');
+        } else {
+          setHandoffError('Reconnecting to finish the move to the new game…');
+          retry = setTimeout(endOldGame, 1500);
+        }
+      }
+    };
+    void endOldGame();
+    return () => { active = false; clearTimeout(retry); };
+  }, [handoffKey, id, nextId, token]);
+  if (nextId) return <RoomFrame><section className="panel room-entry">
+    <h1>Starting a new game</h1>
+    <p role="status">{handoffError || 'Ending the old game and opening the new room…'}</p>
+    {handoffError === 'The new room is ready, but the old room could not be ended.' &&
+      <a href={`${roomPath(nextId)}?gm=1`}>Open the new game</a>}
+  </section></RoomFrame>;
   if (data && !initial) setInitial(data);
-  if (data && initial && !(error instanceof RoomError && error.status === 401)) return <Game online={{ credentials: { id, token }, initial, room: data, connectionError: error?.message }} />;
+  if (data && initial && !(error instanceof RoomError && error.status === 401)) return <Game online={{ credentials: { id, token }, initial, room: data,
+    connectionError: error?.message, startHandoff: next => {
+      try { sessionStorage.setItem(handoffKey, next); } catch { /* Retries can continue for this visit. */ }
+      setNextId(next);
+    } }} />;
   return <RoomFrame><p className="empty-state">{error?.message || 'Loading the storyteller console…'}</p>
     {error && <button className="button" type="button" onClick={() => { localStorage.removeItem(tokenKey(id, true)); window.location.reload(); }}>Sign in again</button>}
   </RoomFrame>;

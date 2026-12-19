@@ -228,12 +228,16 @@ test('a GM can send an edited, private result linked to an answered choice exact
   }]);
   assert.equal((await api(`${room}/result`, { token: ada.token, body: reply })).status, 401);
   assert.equal((await api(`${room}/result`, { token: gm, body: { ...reply, turn: 0 } })).status, 409);
+  assert.equal((await api(`${room}/seat`, { token: gm, body: { id: ada.seat, mode: 'replace' } })).status, 200);
+  assert.equal((await api(`${room}/gm`, { token: gm })).data.choiceReplies[0].id, choice.id);
   assert.equal((await api(`${room}/result`, { token: gm, body: reply })).status, 200);
   assert.equal((await api(`${room}/result`, { token: gm, body: reply })).status, 200);
   assert.equal((await api(`${room}/result`, { token: gm, body: { ...reply, message: 'Changed after sending.' } })).status, 409);
   assert.equal((await api(`${room}/publish`, { token: gm, body: { ...publication, revision: 1, delivery: [] } })).status, 200);
   const reopened = await restart();
-  const phone = (await reopened(`${room}/player`, ada)).data;
+  const replacement = await joinPhone(reopened, room, gm, 'Ada');
+  await reopened(`${room}/seat`, { token: gm, body: { id: replacement.seat, mode: 'approve' } });
+  const phone = (await reopened(`${room}/player`, replacement)).data;
   assert.deepEqual(phone.pendingResultChoices, []);
   const results = phone.inbox.filter(message => message.kind === 'result');
   assert.equal(results.length, 1);
@@ -241,6 +245,108 @@ test('a GM can send an edited, private result linked to an answered choice exact
   assert.deepEqual(results[0].messages, [reply.message]);
   assert.equal((await reopened(`${room}/gm`, { token: gm })).data.choiceReplies[0].result, reply.message);
   assert.equal((await reopened(`${room}/player`, morrow)).data.inbox.some(message => message.kind === 'result'), false);
+});
+
+test('a manually recorded result is private, idempotent and acknowledged without a phone choice', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  const other = await joinPhone(api, room, gm, 'Morrow');
+  for (const seat of [ada, other]) await api(`${room}/seat`, { token: gm, body: { id: seat.seat, mode: 'approve' } });
+  const delivery = publication.delivery.map(entry => ({ ...entry, actions: [] }));
+  await api(`${room}/publish`, { token: gm, body: { ...publication, delivery } });
+  const result = { id: ada.seat, turn: 1, manual: true, role: 'Fortune Teller', targets: ['Evan', 'Morrow'], message: 'Neither registers as the Villain.' };
+  assert.equal((await api(`${room}/result`, { token: ada.token, body: result })).status, 401);
+  assert.equal((await api(`${room}/result`, { token: gm, body: { ...result, role: 'Bedmaker' } })).status, 404);
+  assert.equal((await api(`${room}/result`, { token: gm, body: result })).status, 200);
+  assert.equal((await api(`${room}/result`, { token: gm, body: result })).status, 200);
+  const inbox = (await api(`${room}/player`, ada)).data.inbox;
+  const messages = inbox.filter(message => message.kind === 'result');
+  assert.equal(messages.length, 1);
+  const [message] = messages;
+  assert.equal(message.replyTo, undefined);
+  assert.deepEqual(message.messages, [result.message]);
+  assert.equal((await api(`${room}/player`, other)).data.inbox.some(message => message.kind === 'result'), false);
+  for (const pending of inbox.filter(message => message.kind === 'info' || message.kind === 'result')) {
+    await api(`${room}/acknowledge`, { token: ada.token, body: { id: pending.id } });
+  }
+  const state = (await api(`${room}/gm`, { token: gm })).data;
+  assert.deepEqual(state.manualResults, [{ seatId: ada.seat, role: result.role, targets: result.targets, result: result.message, acknowledged: true }]);
+  const action = state.actionRecords.find(record => record.source === 'manual');
+  assert.equal(action.status, 'acknowledged');
+  assert.equal(action.result.messageId, message.id);
+  assert.ok(state.promptReceipts.some(receipt => receipt.name === 'Ada' && receipt.status === 'acknowledged'));
+});
+
+test('action instances follow an assignment version and an unassigned seat retains public player state', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  await api(`${room}/seat`, { token: gm, body: { id: ada.seat, mode: 'approve' } });
+  const rows = roster.map((player, index) => ({ ...player, id: `person-${index}`, assignmentVersion: 1 }));
+  const publish = (revision, version, delivery = publication.delivery) => api(`${room}/publish`, { token: gm,
+    body: { ...publication, revision, roster: rows.map((player, index) => index ? player : { ...player, assignmentVersion: version }), delivery } });
+  const read = async () => (await api(`${room}/player`, ada)).data;
+  const pending = async () => (await read()).inbox.find(message => message.kind === 'choice' && !message.response);
+  assert.equal((await publish(0, 1)).status, 200);
+  const first = await pending();
+  assert.equal((await publish(1, 2)).status, 200);
+  const second = await pending();
+  assert.notEqual(second.id, first.id);
+  const answers = { 'fortune-0': 'Evan', 'fortune-1': 'Morrow' };
+  const submit = id => api(`${room}/choices`, { token: ada.token, body: { id, turn: 1, values: answers } });
+  assert.equal((await submit(first.id)).status, 409);
+  assert.equal((await submit(second.id)).status, 200);
+  assert.equal((await publish(2, 3, publication.delivery.filter(entry => entry.name !== 'Ada'))).status, 200);
+  const view = await read();
+  assert.equal(view.role, null);
+  assert.deepEqual(view.players.find(player => player.name === 'Ada'), { id: 'person-0', name: 'Ada', killed: true, finalVoteUsed: true });
+  const state = (await api(`${room}/gm`, { token: gm })).data;
+  assert.deepEqual(state.answers, []);
+  assert.ok(state.actionRecords.every(record => record.status === 'invalidated'));
+});
+
+test('a committed publication can be replayed after a lost response and server restart', async t => {
+  const startApi = await start(t);
+  const api = await startApi();
+  const { room, gm } = await create(api);
+  const secondGm = (await api(`${room}/signin`, { body: { password: 'test night' } })).data.token;
+  const body = { ...publication, publicationId: 'commit-once' };
+  assert.deepEqual((await api(`${room}/publish`, { token: gm, body })).data, { revision: 1 });
+  await api.close();
+  const restarted = await startApi();
+  assert.deepEqual(await restarted(`${room}/publish`, { token: gm, body }), { status: 200, data: { revision: 1 } });
+  assert.equal((await restarted(`${room}/publish`, { token: gm, body: { ...body, snapshot: '{"changed":true}' } })).status, 409);
+  assert.equal((await restarted(`${room}/publish`, { token: secondGm, body })).status, 409);
+  assert.deepEqual((await restarted(`${room}/publish`, { token: gm, body: { ...publication, revision: 1 } })).data, { revision: 2 });
+});
+
+test('completed opening cannot be replayed and active opening keeps its turn', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const publish = (phase, turn, revision) => api(`${room}/publish`, { token: gm, body: { ...publication, phase, turn, revision } });
+  assert.equal((await publish('opening', 1, 0)).status, 200);
+  assert.equal((await publish('opening', 2, 1)).status, 409);
+  assert.equal((await publish('day', 2, 1)).status, 200);
+  assert.equal((await api(`${room}/gm`, { token: gm })).data.openingCompleted, true);
+  assert.equal((await publish('opening', 3, 2)).status, 409);
+  assert.equal((await publish('night', 3, 2)).status, 200);
+});
+
+test('actual alignment is private to the assigned player and updates when the GM changes stance', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  const evan = await joinPhone(api, room, gm, 'Evan');
+  for (const phone of [ada, evan]) await api(`${room}/seat`, { token: gm, body: { id: phone.seat, mode: 'approve' } });
+  const publish = (revision, stance) => api(`${room}/publish`, { token: gm, body: { ...publication, revision,
+    snapshot: JSON.stringify({ characters: [{ role: 'Fortune Teller', type: 'townsfolk', player: 'Ada', stance }] }) } });
+  assert.equal((await publish(0)).status, 200);
+  assert.equal((await api(`${room}/player`, ada)).data.alignment, 'good');
+  assert.equal((await publish(1, 'evil')).status, 200);
+  assert.equal((await api(`${room}/player`, ada)).data.alignment, 'evil');
+  assert.equal((await api(`${room}/player`, evan)).data.alignment, undefined);
+  assert.ok((await api(`${room}/town`)).data.players.every(player => player.alignment === undefined));
 });
 
 test('reissuing a phone choice keeps its instructions and tracks the newest submission after a removal', async t => {
@@ -260,8 +366,12 @@ test('reissuing a phone choice keeps its instructions and tracks the newest subm
     body: { id, turn: 1, values: { 'fortune-0': first, 'fortune-1': second } } });
   assert.equal((await answer(initial.id, 'Evan', 'Morrow')).status, 200);
   assert.deepEqual((await phoneView()).pendingResultChoices, [initial.id]);
+  assert.equal((await api(`${room}/result`, { token: gm, body: { id: initial.id, turn: 1, message: 'Neither registers as the Villain.' } })).status, 200);
   assert.equal((await publish(1, { removeSeat: evan.seat, roster: roster.filter(player => player.name !== 'Evan') })).status, 200);
   const afterRemoval = await phoneView();
+  const superseded = afterRemoval.inbox.find(message => message.kind === 'result' && message.replyTo === initial.id);
+  assert.equal(superseded.response.kind, 'closed');
+  assert.deepEqual(superseded.messages, ['Neither registers as the Villain.']);
   assert.deepEqual(afterRemoval.pendingResultChoices, []);
   const followUp = afterRemoval.inbox.find(message => message.kind === 'choice' && !message.response);
   assert.deepEqual(followUp.messages, initial.messages);
@@ -418,6 +528,49 @@ test('delivered information and acknowledgments survive republishes, phase chang
   assert.equal(first.phase, 'opening');
   assert.equal(first.response.kind, 'acknowledged');
   assert(Date.parse(first.sentAt) <= Date.parse(first.response.at));
+});
+
+test('the GM can resend current bluffs to a late Villain and keep their history when replacing a phone', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  await api(`${room}/seat`, { token: gm, body: { id: ada.seat, mode: 'approve' } });
+  const characters = selected => [
+    { role: 'Fortune Teller', type: 'townsfolk', player: 'Ada' },
+    { role: 'Mad Magician', type: 'villain', player: 'Morrow' },
+    { role: 'Oracle', type: 'townsfolk', sharedWithVillainIfUnused: selected === 'Oracle' },
+    { role: 'Bedmaker', type: 'townsfolk', sharedWithVillainIfUnused: selected === 'Bedmaker' },
+    { role: 'Spy', type: 'minion', sharedWithVillainIfUnused: true },
+  ];
+  const publish = (revision, selected) => api(`${room}/publish`, { token: gm, body: { ...publication, phase: 'day', turn: 2, revision,
+    snapshot: JSON.stringify({ characters: characters(selected), traits: [] }),
+    delivery: publication.delivery.map(entry => ({ ...entry, messages: [], actions: [] })),
+  } });
+  assert.equal((await publish(0, 'Oracle')).status, 200);
+  const villain = await joinPhone(api, room, gm, 'Morrow');
+  const send = (id, token = gm) => api(`${room}/bluffs`, { token, body: { id } });
+  assert.equal((await send(villain.seat)).status, 403);
+  assert.equal((await send(ada.seat)).status, 409);
+  await api(`${room}/seat`, { token: gm, body: { id: villain.seat, mode: 'approve' } });
+  assert.equal((await send(villain.seat, villain.token)).status, 401);
+  assert.equal((await send(villain.seat)).status, 200);
+  assert.deepEqual((await api(`${room}/player`, villain)).data.inbox.find(message => message.kind === 'bluffs').roles, ['Oracle']);
+  assert.equal((await api(`${room}/player`, ada)).data.inbox.some(message => message.kind === 'bluffs'), false);
+
+  assert.equal((await api(`${room}/seat`, { token: gm, body: { id: villain.seat, mode: 'replace' } })).status, 200);
+  assert.equal((await api(`${room}/player`, villain)).status, 401);
+  assert.equal((await api(`${room}/seat`, { token: gm, body: { id: villain.seat, mode: 'approve' } })).status, 409);
+  const replacement = await joinPhone(api, room, gm, 'Morrow');
+  assert.equal(replacement.seat, villain.seat);
+  assert.deepEqual((await api(`${room}/player`, replacement)).data.inbox, []);
+  await api(`${room}/seat`, { token: gm, body: { id: replacement.seat, mode: 'approve' } });
+  assert.equal((await publish(1, 'Bedmaker')).status, 200);
+  assert.equal((await send(replacement.seat)).status, 200);
+  const phone = (await api(`${room}/player`, replacement)).data;
+  assert.equal(phone.role, 'Mad Magician');
+  assert.deepEqual(phone.inbox.filter(message => message.kind === 'bluffs').map(message => message.roles), [['Oracle'], ['Bedmaker']]);
+  assert.equal(phone.inbox.filter(message => message.kind === 'role').length, 1);
+  assert.equal((await api(`${room}/player`, villain)).status, 401);
 });
 
 test('private conversations are scoped to participants and the storyteller, with persistent reply requirements', async t => {

@@ -58,8 +58,7 @@ export function BluffRolesLink({ roles }: { roles: string[] }) {
     <button type="button" className="bluff-roles-link" aria-haspopup="dialog" onClick={() => setOpen(true)}>View Your Bluff Roles</button>
     {open && <PlayerDialog title="Your Bluff Roles" close={() => setOpen(false)}>
       <ul className="bluff-role-list">{roles.map(role => <li key={role}>
-        <h3>{roleName(role)}</h3>
-        <RoleDetails role={role} />
+        <RoleDetails role={role} showName />
       </li>)}</ul>
     </PlayerDialog>}
   </>;
@@ -79,14 +78,20 @@ export function OpeningInstruction({ text }: { text: string }) {
     bluffs ? <OpeningBluffs key={index} {...bluffs} /> : <p key={index}>{paragraph}</p>)}</div>;
 }
 
-export function RoleDetails({ role, opening = [] }: { role: string; opening?: string[] }) {
+export function RoleDetails({ role, opening = [], showName = false, alignment }: {
+  role: string; opening?: string[]; showName?: boolean; alignment?: 'good' | 'evil';
+}) {
   const group = roleGroup(role);
-  const affiliation = group?.title === 'Outsiders' ? (evilOutsiders.has(role) ? 'Evil' : 'Good') : group && groupTone[group.title].label;
+  const affiliation = alignment === 'evil' ? 'Evil' : alignment === 'good' ? 'Good'
+    : group?.title === 'Outsiders' ? (evilOutsiders.has(role) ? 'Evil' : 'Good') : group && groupTone[group.title].label;
   const tone = affiliation === 'Evil' ? 'evil' : affiliation === 'Good' ? 'good' : 'mixed';
   return <div className="role-details">
     <div className="role-detail-lead" data-tone={tone}>
       <span className="role-icon"><RoleIcon role={role} /></span>
-      {group && <span>{group.title} · {affiliation}</span>}
+      <div>
+        {showName && <h3>{roleName(role)}</h3>}
+        {group && <span>{group.title} · {affiliation}</span>}
+      </div>
     </div>
     <p>{roleDescription(role) || 'Ask your storyteller about this role.'}</p>
     {!!opening.length && <div className="opening-details">

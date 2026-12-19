@@ -7,7 +7,7 @@ export type DeliveryEntry = { name: string; messages: string[]; actions: Action[
 export type ResultDraft = { text: string; count?: number };
 export type PromptStep = {
   id: string; player: string; role: string; entries: DeliveryEntry[];
-  needsReply: boolean; blocked?: string; gmWait?: string; result?: ResultDraft;
+  needsReply: boolean; selectedTargets: string[]; blocked?: string; gmWait?: string; result?: ResultDraft;
 };
 export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[] };
 export type DeliverPhase = (turn: number, steps: PromptStep[]) => void;
@@ -39,6 +39,7 @@ type DeliveryNode = {
   phone?: PhoneDelivery;
   'data-action'?: string;
   'data-other-player'?: boolean;
+  'data-sibling-selection'?: boolean;
   'aria-label'?: string;
   className?: string;
   value?: string;
@@ -83,7 +84,8 @@ function inspectDelivery(cards: DeliveryCard[]) {
       if (child.type === 'select' && props.className === 'playerChoice' && props['data-action'] && !props.disabled) {
         const options = new Map<string, { value: string; label: string }>();
         Children.forEach(props.children, option => {
-          if (!isValidElement<DeliveryNode>(option) || option.type !== 'option' || !option.props.value || option.props.value === '_NULL' || option.props.disabled) return;
+          if (!isValidElement<DeliveryNode>(option) || option.type !== 'option' || !option.props.value || option.props.value === '_NULL' ||
+            (option.props.disabled && !option.props['data-sibling-selection'])) return;
           const value = option.props.value;
           if (props['data-other-player'] && value === name) return;
           const label = typeof option.props.children === 'string' ? option.props.children : value;
@@ -109,6 +111,7 @@ export function phaseDelivery(cards: DeliveryCard[]): DeliveryEntry[] {
 }
 
 export const promptKey = (recipient: Character | Trait) => JSON.stringify([recipient.role, recipient.player]);
+export const promptAnchor = (id: string) => `action-${encodeURIComponent(id)}`;
 
 export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly string[] = []): PromptStep[] {
   const groups = new Map<string, DeliveryCard[]>();
@@ -134,7 +137,8 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     const preparation = group.find(card => card.preparation)?.preparation;
     const blocked = preparation || (!canAnswer ? 'There are too few eligible targets for this action.' : undefined) ||
       (!entries.length ? 'No private result is ready. Send a private ruling if needed.' : undefined);
-    return [{ id, player, role, entries, needsReply, blocked, gmWait: group.find(card => card.gmWait)?.gmWait, result }];
+    const selectedTargets = needsReply ? [] : choices.flatMap(choice => choice.value ?? []);
+    return [{ id, player, role, entries, needsReply, selectedTargets, blocked, gmWait: group.find(card => card.gmWait)?.gmWait, result }];
   }).sort((first, second) => order(first.role) - order(second.role));
 }
 
@@ -145,7 +149,7 @@ export function releasedDelivery(steps: PromptStep[], progress?: PromptProgress)
     for (const entry of step.entries) {
       const target = entries.get(entry.name) || { name: entry.name, messages: [], actions: [] };
       target.messages.push(...entry.messages);
-      if (progress?.legacy || (step.id === progress?.current && step.needsReply)) target.actions.push(...entry.actions);
+      if (!step.blocked && (progress?.legacy || (step.id === progress?.current && step.needsReply))) target.actions.push(...entry.actions);
       entries.set(entry.name, target);
     }
   }

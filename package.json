@@ -23,6 +23,7 @@
     "test": "react-scripts test",
     "eject": "react-scripts eject",
     "serve": "node server/index.cjs",
+    "predeploy": "tsc --noEmit && npm test -- --watchAll=false --runInBand && npm run test:rooms && npm run build",
     "test:rooms": "node --test server/*.test.cjs"
   },
   "eslintConfig": {

@@ -3,6 +3,8 @@ const { networkInterfaces } = require('node:os');
 const { promisify } = require('node:util');
 const { addMessage, answeredChoices, answerLabels, importInbox, syncInbox } = require('./inbox.cjs');
 const { contact, gameMaster, privateMessages } = require('./messages.cjs');
+const { resolveNight } = require('../src/engine/night');
+const { actionRecords, roomAnswers, updateActionRecords, syncOpenActions, recordAction, acknowledgeAction } = require('./actionRecords.cjs');
 
 const deriveKey = promisify(scrypt);
 const token = (bytes = 32) => randomBytes(bytes).toString('base64url');
@@ -11,6 +13,7 @@ const nameKey = value => value.trim().toLowerCase();
 const roomId = /^[\w-]{16}$/;
 const phases = new Set(['lobby', 'opening', 'night', 'day']);
 const revealedTraits = new Set(['Saint', 'Recluse', 'Lucky']);
+const openingCompleted = room => room.openingCompleted ?? (room.phase !== 'lobby' && room.phase !== 'opening');
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -56,8 +59,13 @@ function cleanPublication(body) {
   requireValue(Array.isArray(body.roster) && body.roster.length <= 100 && Array.isArray(body.delivery) && body.delivery.length <= 100, 400, 'Invalid game roster.');
   const roster = body.roster.map(row => {
     requireValue(row && typeof row.killed === 'boolean' && typeof row.finalVoteUsed === 'boolean', 400, 'Invalid player status.');
-    return { name: cleanName(row.name), killed: row.killed, finalVoteUsed: row.finalVoteUsed };
+    requireValue(row.id === undefined || (typeof row.id === 'string' && row.id.length > 0 && row.id.length <= 100), 400, 'Invalid player ID.');
+    requireValue(row.assignmentVersion === undefined || (Number.isSafeInteger(row.assignmentVersion) && row.assignmentVersion >= 0), 400, 'Invalid role assignment version.');
+    return { name: cleanName(row.name), killed: row.killed, finalVoteUsed: row.finalVoteUsed, ...(row.id && { id: row.id }),
+      ...(row.assignmentVersion !== undefined && { assignmentVersion: row.assignmentVersion }) };
   });
+  const ids = roster.flatMap(player => player.id ?? []);
+  requireValue(new Set(ids).size === ids.length, 400, 'Player IDs must be unique in this game.');
   const names = new Set(roster.map(row => nameKey(row.name)));
   requireValue(names.size === roster.length, 400, 'Give each character a unique player name before syncing the room.');
   const delivery = body.delivery.map(entry => {
@@ -73,11 +81,25 @@ function cleanPublication(body) {
     });
     return { name: entry.name.trim(), role: entry.role, messages: entry.messages, actions };
   });
-  return { phase: body.phase, turn: body.turn, snapshot: body.snapshot, roster, delivery };
+  const manualActions = body.manualActions ?? [];
+  requireValue(Array.isArray(manualActions) && manualActions.length <= 100, 400, 'Invalid recorded actions.');
+  const recorded = manualActions.map(entry => {
+    requireValue(entry && names.has(nameKey(cleanName(entry.name))) && typeof entry.role === 'string' && entry.role.length <= 80 &&
+      Array.isArray(entry.selections) && entry.selections.length > 0 && entry.selections.length <= 2, 400, 'Invalid recorded action.');
+    const selections = entry.selections.map(choice => {
+      requireValue(choice && typeof choice.action === 'string' && /^[\w-]{1,80}$/.test(choice.action) && names.has(nameKey(cleanName(choice.value))),
+        400, 'Invalid recorded target.');
+      return { action: choice.action, value: choice.value.trim() };
+    });
+    requireValue(new Set(selections.map(choice => choice.action)).size === selections.length &&
+      new Set(selections.map(choice => nameKey(choice.value))).size === selections.length, 400, 'Choose distinct targets for the recorded action.');
+    return { name: entry.name.trim(), role: entry.role, selections };
+  });
+  return { phase: body.phase, turn: body.turn, snapshot: body.snapshot, roster, delivery, manualActions: recorded };
 }
 
 function town(room) {
-  const rows = new Map(room.roster.map(row => [nameKey(row.name), row]));
+  const rows = new Map(room.roster.map(({ assignmentVersion, ...row }) => [nameKey(row.name), row]));
   for (const seat of room.seats) {
     if (seat.approved && !rows.has(nameKey(seat.name))) rows.set(nameKey(seat.name), { name: seat.name, killed: false, finalVoteUsed: false });
   }
@@ -88,14 +110,17 @@ function privateEntry(room, seat) {
   return seat.approved ? room.delivery.find(entry => nameKey(entry.name) === nameKey(seat.name)) : undefined;
 }
 
-function knownTraits(room, seat) {
-  if (!seat.approved || !room.snapshot) return [];
-  let snapshot;
+function readSnapshot(room) {
   try {
-    snapshot = JSON.parse(room.snapshot);
+    return JSON.parse(room.snapshot);
   } catch {
-    return [];
+    return null;
   }
+}
+
+function knownTraits(room, seat) {
+  if (!seat.approved) return [];
+  const snapshot = readSnapshot(room);
   if (!Array.isArray(snapshot?.traits)) return [];
   const name = nameKey(seat.name);
   return [...new Set(snapshot.traits.filter(trait => revealedTraits.has(trait?.role) &&
@@ -115,9 +140,16 @@ function syncPlayerInbox(room, seat, previousRole, time) {
 
 function playerView(room, seat) {
   const entry = privateEntry(room, seat);
+  const characters = entry && readSnapshot(room)?.characters;
+  const assigned = Array.isArray(characters) && characters.find(character => character?.role === entry.role &&
+    typeof character.player === 'string' && nameKey(character.player) === nameKey(seat.name));
+  const alignment = assigned && (['good', 'evil'].includes(assigned.stance) ? assigned.stance
+    : ['townsfolk', 'outsiderGood'].includes(assigned.type) ? 'good'
+    : ['minion', 'villain', 'outsiderEvil'].includes(assigned.type) ? 'evil' : undefined);
   const results = new Set(seat.inbox.filter(message => message.kind === 'result').map(message => message.replyTo));
   return {
     ...town(room), name: seat.name, approved: seat.approved, role: entry?.role || null,
+    ...(alignment && { alignment }),
     knownTraits: knownTraits(room, seat),
     inbox: seat.approved ? seat.inbox : [],
     pendingResultChoices: seat.approved && !room.endedBy ? answeredChoices(room, seat).filter(message =>
@@ -133,16 +165,26 @@ function gmView(room) {
   const networkAddresses = Object.entries(interfaces).sort(([a], [b]) => Number(b === 'en0') - Number(a === 'en0'))
     .flatMap(([, entries]) => entries || []).filter(address => address.family === 'IPv4' && !address.internal).map(address => address.address);
   return {
-    ...town(room), revision: room.revision, snapshot: room.snapshot, networkAddresses,
-    seats: room.seats.map(({ id, name, approved }) => ({ id, name, approved })),
-    answers: room.answers.map(({ seatId, ...answer }) => answer),
-    choiceReplies: room.seats.filter(seat => seat.approved).flatMap(seat => {
-      const results = new Map(seat.inbox.filter(message => message.kind === 'result').map(message => [message.replyTo, message.messages[0]]));
+    ...town(room), revision: room.revision, snapshot: room.snapshot, networkAddresses, openingCompleted: openingCompleted(room),
+    seats: room.seats.map(({ id, name, approved, awaitingPhone }) => ({ id, name, approved, awaitingPhone })),
+    answers: roomAnswers(room).map(({ seatId, playerId, instanceId, role, assignmentVersion, ...answer }) => ({ ...answer,
+      ...(room.roster.some(player => player.id === playerId && playerId !== undefined) && { playerId, instanceId, role, assignmentVersion }) })),
+    actionRecords: actionRecords(room).filter(record => record.turn === room.turn),
+    nightResolution: room.nightResolution,
+    choiceReplies: room.seats.flatMap(seat => {
+      const results = new Map(seat.inbox.filter(message => message.kind === 'result').map(message => [message.replyTo, message]));
       return answeredChoices(room, seat).map(message => ({
         id: message.id, name: seat.name, role: message.actions[0].group, turn: message.turn,
-        expectsResult: message.actions.some(action => action.expectsResult), result: results.get(message.id),
+        expectsResult: message.actions.some(action => action.expectsResult), result: results.get(message.id)?.messages[0],
+        ...(results.get(message.id)?.response?.kind === 'acknowledged' && { acknowledged: true }),
       }));
     }),
+    manualResults: room.seats.flatMap(seat => seat.inbox.flatMap(message => message.kind === 'result' && !message.replyTo && message.turn === room.turn
+      ? [{ seatId: seat.id, role: message.role, targets: message.targets, result: message.messages[0],
+        ...(message.response?.kind === 'acknowledged' && { acknowledged: true }) }] : [])),
+    promptReceipts: room.seats.flatMap(seat => seat.inbox.flatMap(message => message.turn === room.turn &&
+      (message.kind === 'info' || message.kind === 'choice') ? [{ name: seat.name, messages: message.messages,
+        role: message.actions?.[0]?.group, status: message.response?.kind }] : [])),
     directMessages: room.directMessages || [],
   };
 }
@@ -184,7 +226,8 @@ function createRooms(store) {
         const salt = token(16);
         const hash = (await deriveKey(password, salt, 32)).toString('hex');
         const gmToken = token();
-        const room = { id: token(12), salt, hash, gmTokens: [digest(gmToken)], seats: [], answers: [], revision: 0, gameMasterName, ...initial };
+        const room = { id: token(12), salt, hash, gmTokens: [digest(gmToken)], seats: [], actionRecords: [], revision: 0,
+          openingCompleted: false, gameMasterName, ...initial };
         await store.create(room);
         return json(res, 201, { id: room.id, token: gmToken });
       }
@@ -240,11 +283,13 @@ function updateRoom(room, save, action, identity, body) {
   requireValue(!room.endedBy, 409, 'This game has ended.');
   if (action === 'join') {
     const name = cleanName(body.name);
-    requireValue(room.seats.length < 100, 409, 'This game room is full.');
-    requireValue(!room.seats.some(entry => nameKey(entry.name) === nameKey(name)), 409, 'That name has already joined. Ask the GM to remove the old connection if you switched phones.');
+    const existing = room.seats.find(entry => nameKey(entry.name) === nameKey(name));
+    requireValue(!existing || existing.awaitingPhone, 409, 'That name has already joined. Ask the GM to select Replace phone if you switched phones.');
+    requireValue(existing || room.seats.length < 100, 409, 'This game room is full.');
     const playerToken = token();
-    const player = { id: token(9), name, token: digest(playerToken), approved: false, inbox: [] };
-    save({ ...room, seats: [...room.seats, player] });
+    const player = existing ? { ...existing, token: digest(playerToken), awaitingPhone: undefined }
+      : { id: token(9), name, token: digest(playerToken), approved: false, inbox: [] };
+    save({ ...room, seats: existing ? room.seats.map(seat => seat === existing ? player : seat) : [...room.seats, player] });
     return [201, { token: playerToken }];
   }
   if (action === 'message' || action === 'message-read' || action === 'message-respond') {
@@ -266,7 +311,7 @@ function updateRoom(room, save, action, identity, body) {
       requireValue(message, 404, 'This message is unavailable.');
       if (!message.response) {
         const inbox = player.inbox.map(item => item === message ? { ...item, response: { kind: 'acknowledged', at: time } } : item);
-        save({ ...room, seats: updateInbox(inbox) });
+        save({ ...room, seats: updateInbox(inbox), actionRecords: acknowledgeAction(room, message.id, time) });
       }
       return [200, { recorded: true }];
     }
@@ -277,7 +322,7 @@ function updateRoom(room, save, action, identity, body) {
     const actions = selected.map(([actionId, value]) => {
       const definition = entry.actions.find(item => item.id === actionId);
       requireValue(definition?.options.some(option => option.value === value), 400, 'One of these choices is unavailable.');
-      requireValue(!room.answers.some(answer => answer.seatId === player.id && answer.action === actionId), 409, 'You already submitted this choice.');
+      requireValue(!roomAnswers(room).some(answer => answer.seatId === player.id && answer.action === actionId), 409, 'You already submitted this choice.');
       return { definition, value };
     });
     for (const { definition, value } of actions) {
@@ -292,26 +337,70 @@ function updateRoom(room, save, action, identity, body) {
     }
     const inbox = player.inbox.map(message => replies.includes(message) ?
       { ...message, response: { kind: 'answered', at: time, values: answerLabels(message.actions, choices) } } : message);
-    const answers = actions.map(({ definition, value }) => ({ seatId: player.id, name: player.name, action: definition.id, value, turn: room.turn }));
-    save({ ...room, seats: updateInbox(inbox), answers: [...room.answers, ...answers] });
+    let next = { ...room, seats: updateInbox(inbox), answers: undefined, actionRecords: actionRecords(room) };
+    for (const group of new Set(actions.map(({ definition }) => definition.group))) {
+      const selections = actions.filter(({ definition }) => definition.group === group).map(({ definition, value }) => ({ action: definition.id, value }));
+      next = { ...next, actionRecords: recordAction(next, player, { source: 'phone', role: entry.role, group, selections,
+        messageId: replies.find(message => message.actions[0].group === group)?.id }) };
+    }
+    save(next);
     return [200, { recorded: true }];
   }
   requireValue(room.gmTokens.includes(identity), 401, 'Sign in as GM to continue.');
+  if (action === 'bluffs') {
+    const seat = room.seats.find(entry => entry.id === body.id && entry.approved);
+    requireValue(seat, 403, 'Approve the Villain’s phone before sending bluffs.');
+    const characters = readSnapshot(room)?.characters;
+    requireValue(Array.isArray(characters), 409, 'Sync the character roster before sending bluffs.');
+    const role = privateEntry(room, seat)?.role;
+    requireValue(characters.some(character => character?.type === 'villain' && character.role === role &&
+      typeof character.player === 'string' && nameKey(character.player) === nameKey(seat.name)), 409, 'Assign the Villain role to this phone before sending bluffs.');
+    const roles = [...new Set(characters.filter(character => character?.sharedWithVillainIfUnused && !character.player &&
+      (character.stance ? character.stance === 'good' : ['townsfolk', 'outsiderGood'].includes(character.type)))
+      .map(character => character.role).filter(role => typeof role === 'string' && role.trim()))];
+    requireValue(roles.length > 0 && roles.length <= 3, 409, 'Select one to three unused good roles to send as bluffs.');
+    const inbox = [...seat.inbox];
+    addMessage(room, inbox, { kind: 'bluffs', roles, messages: [] }, new Date().toISOString());
+    save({ ...room, seats: room.seats.map(entry => entry === seat ? { ...seat, inbox } : entry) });
+    return [200, { recorded: true }];
+  }
   if (action === 'result') {
     requireValue(body.turn === room.turn && (room.phase === 'opening' || room.phase === 'night'), 409, 'This choice is from a phase that has ended.');
     const text = typeof body.message === 'string' && body.message.trim();
     requireValue(text && text.length <= 3000, 400, 'Enter a result up to 3000 characters.');
-    const seat = room.seats.find(entry => entry.approved && entry.inbox.some(message => message.id === body.id));
-    const choice = seat && answeredChoices(room, seat).find(message => message.id === body.id);
-    requireValue(choice, 404, 'This submitted choice is no longer available.');
-    const delivered = seat.inbox.find(message => message.kind === 'result' && message.replyTo === choice.id);
+    const manual = body.manual === true;
+    const targets = manual && body.targets;
+    requireValue(!manual || (Array.isArray(targets) && targets.length > 0 && targets.length <= 2 && new Set(targets).size === targets.length &&
+      targets.every(name => typeof name === 'string' && room.roster.some(player => nameKey(player.name) === nameKey(name)))), 400, 'Enter the current targets before sending a result.');
+    const seat = room.seats.find(entry => manual ? entry.id === body.id && entry.approved : entry.inbox.some(message => message.id === body.id));
+    requireValue(seat, 404, 'This player connection is no longer available.');
+    const choice = manual ? undefined : answeredChoices(room, seat).find(message => message.id === body.id);
+    const role = manual ? privateEntry(room, seat)?.role : choice?.actions[0].group;
+    requireValue(role && (!manual || role === body.role), 404, 'This submitted choice or role is no longer available.');
+    requireValue(!manual || !answeredChoices(room, seat).some(message => message.actions[0].group === role), 409,
+      'The player submitted a phone reply. Send the result from their reply.');
+    const delivered = seat.inbox.find(message => message.kind === 'result' && (manual
+      ? !message.replyTo && message.role === role && message.turn === room.turn && JSON.stringify(message.targets) === JSON.stringify(targets)
+      : message.replyTo === choice.id));
     if (delivered) {
       requireValue(delivered.messages[0] === text, 409, 'A result was already sent for this choice.');
       return [200, { recorded: true }];
     }
     const inbox = [...seat.inbox];
-    addMessage(room, inbox, { kind: 'result', role: choice.actions[0].group, replyTo: choice.id, messages: [text] }, new Date().toISOString());
-    save({ ...room, seats: room.seats.map(entry => entry === seat ? { ...seat, inbox } : entry) });
+    const time = new Date().toISOString();
+    addMessage(room, inbox, { kind: 'result', role, ...(choice ? { replyTo: choice.id } : { targets }), messages: [text] }, time);
+    const previous = actionRecords(room).find(record => record.turn === room.turn && record.seatId === seat.id && record.status === 'answered' &&
+      (choice ? record.messageId === choice.id : record.source === 'manual' && record.role === role));
+    const selections = previous?.selections?.map(({ action, value }) => ({ action, value })) ?? (manual
+      ? targets.map((value, index) => ({ action: `manual-${index}`, value }))
+      : roomAnswers(room).filter(answer => answer.seatId === seat.id && choice.actions.some(action => action.id === answer.action)));
+    requireValue(!manual || JSON.stringify(selections.map(selection => selection.value)) === JSON.stringify(targets), 409,
+      'The recorded targets changed. Review the selection before sending its result.');
+    const group = choice?.actions[0].group ?? role;
+    const ownerRole = previous?.role ?? privateEntry(room, seat)?.role ?? role;
+    const records = recordAction(room, seat, { source: manual ? 'manual' : 'phone', role: ownerRole, group, selections,
+      messageId: choice?.id, result: { messageId: inbox.at(-1).id, text, at: time } });
+    save({ ...room, actionRecords: records, answers: undefined, seats: room.seats.map(entry => entry === seat ? { ...seat, inbox } : entry) });
     return [200, { recorded: true }];
   }
   if (action === 'profile') {
@@ -320,48 +409,81 @@ function updateRoom(room, save, action, identity, body) {
     return [200, { gameMaster: gameMaster({ gameMasterName }) }];
   }
   if (action === 'publish') {
+    const publicationId = body.publicationId;
+    requireValue(publicationId === undefined || (typeof publicationId === 'string' && /^[\w-]{1,100}$/.test(publicationId)), 400, 'Invalid publication ID.');
+    const signature = publicationId && digest(JSON.stringify(body));
+    if (publicationId && room.lastPublication?.id === publicationId && room.lastPublication.actor === identity) {
+      requireValue(room.lastPublication.signature === signature, 409, 'This save ID was already used for a different update. Reload to resume.');
+      return [200, { revision: room.revision }];
+    }
     requireValue(body.revision === room.revision, 409, 'Another GM tab updated this game. Reload to resume from its latest state.');
     const publication = cleanPublication(body);
     requireValue(publication.turn >= room.turn && (publication.turn !== room.turn || publication.phase === room.phase), 409, 'This game phase has already changed.');
+    if (publication.phase === 'opening') {
+      requireValue(!openingCompleted(room), 409, 'Opening is already complete. Send any late information from the player’s row.');
+      requireValue(room.phase !== 'opening' || publication.turn === room.turn, 409, 'Opening is already in progress. Finish the current opening phase.');
+    }
     requireValue(body.removeSeat === undefined || typeof body.removeSeat === 'string', 400, 'Invalid player removal.');
     const removed = room.seats.find(seat => seat.id === body.removeSeat);
-    const next = { ...room, ...publication, revision: room.revision + 1, answers: publication.turn === room.turn ? room.answers : [] };
+    const { manualActions, ...published } = publication;
+    const next = { ...room, ...published, revision: room.revision + 1, answers: undefined,
+      lastPublication: publicationId ? { id: publicationId, actor: identity, signature } : undefined,
+      openingCompleted: openingCompleted(room) || (room.phase === 'opening' && publication.phase !== 'opening') };
+    const night = readSnapshot(next)?.night;
+    if (next.phase === 'night' && night) {
+      requireValue(Array.isArray(night.players) && night.players.length <= 100 && night.players.every(player => player &&
+        typeof player.id === 'string' && typeof player.name === 'string' && typeof player.dead === 'boolean' && typeof player.good === 'boolean') &&
+        Array.isArray(night.traits) && night.traits.every(trait => trait && typeof trait.role === 'string' && typeof trait.playerId === 'string') &&
+        night.choices && typeof night.choices === 'object' && !Array.isArray(night.choices) && Object.values(night.choices).every(value =>
+          typeof value === 'string' || (Array.isArray(value) && value.length <= 2 && value.every(id => typeof id === 'string'))) &&
+        [night.deadAtStart, night.skipped, night.luckyUsedBy, night.grimSurvivedBy].every(value => value === undefined ||
+          (Array.isArray(value) && value.length <= 100 && value.every(id => typeof id === 'string'))), 400, 'Invalid night state.');
+      next.nightResolution = resolveNight(night);
+    }
     if (removed) {
       const otherPlayer = name => nameKey(name) !== nameKey(removed.name);
       requireValue(publication.roster.every(player => otherPlayer(player.name)), 400, 'Unassign this player before removing them.');
       next.seats = room.seats.filter(seat => seat.id !== removed.id);
-      const answerKey = (seatId, action) => `${seatId}:${action}`;
-      const invalid = new Set(next.answers.filter(answer => !otherPlayer(answer.value)).map(answer => answerKey(answer.seatId, answer.action)));
-      for (const seat of next.seats) {
-        for (const message of seat.inbox) {
-          if (message.kind === 'choice' && message.turn === next.turn && message.actions.some(action => invalid.has(answerKey(seat.id, action.id)))) {
-            for (const action of message.actions) invalid.add(answerKey(seat.id, action.id));
-          }
-        }
-      }
-      next.answers = next.answers.filter(answer => answer.seatId !== removed.id && !invalid.has(answerKey(answer.seatId, answer.action)));
       for (const entry of next.delivery) {
         for (const action of entry.actions) action.options = action.options.filter(option => otherPlayer(option.value));
       }
     }
+    next.actionRecords = updateActionRecords(room, next);
+    if (next.phase === 'opening' || next.phase === 'night') for (const entry of manualActions) {
+      const seat = next.seats.find(seat => nameKey(seat.name) === nameKey(entry.name));
+      if (!seat || !next.delivery.some(row => nameKey(row.name) === nameKey(entry.name) && row.role === entry.role) ||
+        roomAnswers(next).some(answer => answer.seatId === seat.id && entry.selections.some(choice => choice.action === answer.action))) continue;
+      next.actionRecords = recordAction(next, seat, { source: 'manual', role: entry.role, group: entry.role, selections: entry.selections });
+    }
     const time = new Date().toISOString();
     next.seats = next.seats.map(seat => syncPlayerInbox(next, seat, privateEntry(room, seat)?.role, time));
+    next.actionRecords = syncOpenActions(next);
     save(next);
     return [200, { revision: next.revision }];
   }
   if (action === 'seat' || action === 'note') {
-    requireValue(room.seats.some(entry => entry.id === body.id), 404, 'Player connection not found.');
+    const target = room.seats.find(entry => entry.id === body.id);
+    requireValue(target, 404, 'Player connection not found.');
     if (action === 'seat') {
-      requireValue(body.mode === 'approve' || body.mode === 'remove', 400, 'Invalid player connection update.');
+      requireValue(['approve', 'remove', 'replace'].includes(body.mode), 400, 'Invalid player connection update.');
+      if (body.mode === 'replace') {
+        const seats = room.seats.map(seat => seat === target ? { ...seat, token: undefined, approved: false, awaitingPhone: true } : seat);
+        save({ ...room, seats });
+        return [200, { updated: true }];
+      }
+      requireValue(body.mode !== 'approve' || !target.awaitingPhone, 409, 'Wait for the player to join from their new phone.');
       const approve = seat => {
         if (seat.id !== body.id || seat.approved) return seat;
         const approved = { ...seat, approved: true };
-        return syncPlayerInbox(room, approved, null, new Date().toISOString());
+        const previousRole = seat.inbox.findLast(message => message.kind === 'role')?.role ?? null;
+        return syncPlayerInbox(room, approved, previousRole, new Date().toISOString());
       };
       const seats = body.mode === 'remove' ? room.seats.filter(entry => entry.id !== body.id)
         : room.seats.map(approve);
-      const answers = body.mode === 'remove' ? room.answers.filter(answer => answer.seatId !== body.id) : room.answers;
-      save({ ...room, seats, answers });
+      const next = { ...room, seats };
+      next.actionRecords = body.mode === 'remove' ? updateActionRecords(room, next) : syncOpenActions(next);
+      next.answers = undefined;
+      save(next);
     } else {
       requireValue(typeof body.message === 'string' && body.message.trim().length > 0 && body.message.length <= 3000, 400, 'Enter a private message up to 3000 characters.');
       requireValue(room.seats.some(entry => entry.id === body.id && entry.approved), 403, 'Approve this phone before sending a message.');

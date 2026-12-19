@@ -16,6 +16,7 @@ interface Props {
   showShareUnused?: boolean;
   killOnly?: boolean;
   killDisabled?: boolean;
+  voteEligible?: boolean;
   note?: string;
 }
 
@@ -30,8 +31,8 @@ export function CharacterStance({ character, label, update }: { character: Chara
   </select></label>;
 }
 
-export function CharacterStatus({ character, update, describedBy, killOnly, killDisabled }: {
-  character: Character; update: (next: Character) => void; describedBy?: string; killOnly?: boolean; killDisabled?: boolean;
+export function CharacterStatus({ character, update, describedBy, killOnly, killDisabled, voteEligible = character.killed }: {
+  character: Character; update: (next: Character) => void; describedBy?: string; killOnly?: boolean; killDisabled?: boolean; voteEligible?: boolean;
 }) {
   return <>
     <label className="record-check">
@@ -43,7 +44,7 @@ export function CharacterStatus({ character, update, describedBy, killOnly, kill
       <span>Killed</span>
     </label>
     {!killOnly && <label className="record-check">
-      <input type="checkbox" checked={character.finalVoteUsed} disabled={!character.killed} aria-describedby={describedBy} onChange={() => {
+      <input type="checkbox" checked={character.finalVoteUsed} disabled={!voteEligible} aria-describedby={describedBy} onChange={() => {
         const updated = character.copy();
         updated.finalVoteUsed = !updated.finalVoteUsed;
         update(updated);
@@ -53,7 +54,7 @@ export function CharacterStatus({ character, update, describedBy, killOnly, kill
   </>;
 }
 
-export const CharacterRecord: FunctionComponent<Props> = ({ character, update, traits, seats, assignedNames, onPlayerFocusChange, assignPlayer, showShareUnused = true, killOnly, killDisabled, note }): ReactElement => {
+export const CharacterRecord: FunctionComponent<Props> = ({ character, update, traits, seats, assignedNames, onPlayerFocusChange, assignPlayer, showShareUnused = true, killOnly, killDisabled, voteEligible, note }): ReactElement => {
   const roleId = useId();
   return (
     <div className={killOnly ? 'outcome-row' : 'character-row'} data-alignment={character.type} data-killed={character.killed}>
@@ -77,7 +78,7 @@ export const CharacterRecord: FunctionComponent<Props> = ({ character, update, t
           </Fragment>)}</div>}
         </div>
       )}
-      <CharacterStatus character={character} update={update} describedBy={roleId} killOnly={killOnly} killDisabled={killDisabled} />
+      <CharacterStatus character={character} update={update} describedBy={roleId} killOnly={killOnly} killDisabled={killDisabled} voteEligible={voteEligible} />
       {!killOnly && showShareUnused && <label className="record-check">
         <input type="checkbox" checked={character.sharedWithVillainIfUnused} disabled={!!(character.player || character.isEvil)} aria-describedby={roleId} onChange={() => {
           const updated = character.copy();

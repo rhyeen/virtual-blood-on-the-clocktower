@@ -1,0 +1,156 @@
+/**
+ * @typedef {{ id: string, name: string, role?: string, type?: string, good: boolean, dead: boolean }} NightPlayer
+ * @typedef {{ playerId: string, role: string }} NightTrait
+ * @typedef {{ executed?: string, grandchild?: string, townguard?: string[], poisoner?: string, bard?: string[], bardDrunk?: string,
+ * spy?: string, fortuneTeller?: string[], hero?: string, cleric?: string, villain?: string, spawn?: string, assassin?: string,
+ * ravenkeeper?: string, bedmaker?: string[] }} NightChoices
+ * @typedef {{ players: NightPlayer[], traits: NightTrait[], choices: NightChoices, deadAtStart?: string[], skipped?: string[],
+ * assassinUsed?: boolean, luckyUsedBy?: string[], grimSurvivedBy?: string[], mastermindDay?: boolean, dayDeath?: boolean }} NightInput
+ * @typedef {{ playerId: string, causes: string[], dead: boolean, publicDead: boolean }} Outcome
+ */
+
+/** @param {NightInput} input */
+export function resolveNight(input) {
+  const { players, traits, choices } = input;
+  const byId = new Map(players.map(player => [player.id, player]));
+  const deadAtStart = new Set(input.deadAtStart ?? players.filter(player => player.dead).map(player => player.id));
+  const skipped = new Set(input.skipped);
+  const byRole = new Map(players.flatMap(player => player.role ? [[player.role, player]] : []));
+  /** @param {string | undefined} id @param {string} trait */
+  const has = (id, trait) => !!id && traits.some(entry => entry.playerId === id && entry.role === trait);
+  /** @param {NightPlayer | undefined} player */
+  const eligible = player => !!player && !deadAtStart.has(player.id) && choices.executed !== player.id;
+  /** @param {NightPlayer | undefined} player */
+  const canAct = player => !!player && eligible(player) && !skipped.has(player.id);
+  /** @param {string[] | undefined} pair */
+  const validPair = pair => !!pair && pair.length === 2 && pair[0] !== pair[1] && pair.every(id => byId.has(id));
+  /** @param {string[] | undefined} pair */
+  const goodPair = pair => validPair(pair) && pair?.every(id => byId.get(id)?.good);
+
+  const poisoner = byRole.get('Poisoner');
+  const poisoned = canAct(poisoner) && !has(poisoner?.id, 'Drunk') ? choices.poisoner : undefined;
+  const bard = byRole.get('Bard');
+  const bardTargets = validPair(choices.bard) && !choices.bard?.includes(bard?.id ?? '');
+  const bardDrunkOptions = bardTargets && goodPair(choices.bard)
+    ? (choices.bard ?? []).filter(id => byId.get(id)?.type === 'townsfolk') : [];
+  const bardActive = canAct(bard) && poisoned !== bard?.id && !has(bard?.id, 'Drunk');
+  const bardRuled = !bardDrunkOptions.length || choices.bardDrunk === bard?.id || bardDrunkOptions.includes(choices.bardDrunk ?? '');
+  /** @param {string | undefined} id */
+  const temporary = id => !!id && (id === poisoned || (bardActive && id === choices.bardDrunk && bardDrunkOptions.includes(id)));
+  /** @param {NightPlayer | undefined} player */
+  const effective = player => canAct(player) && !temporary(player?.id) && !has(player?.id, 'Drunk');
+
+  const villain = players.find(player => player.type === 'villain');
+  const hero = byRole.get('Hero');
+  const cleric = byRole.get('Cleric');
+  const assassin = byRole.get('Assassin');
+  const townguard = byRole.get('Townguard');
+  const ravenkeeper = byRole.get('Ravenkeeper');
+  const heroStopped = !!villain && effective(hero) && choices.hero === villain.id;
+  const reaperBlockedByDayDeath = !!(choices.executed || input.dayDeath);
+  const villainCanAct = canAct(villain) && !heroStopped && !input.mastermindDay && !(villain?.role === 'Grim Reaper' && reaperBlockedByDayDeath);
+  const assassinCanAct = canAct(assassin) && !input.assassinUsed;
+  const waiting = {
+    poisoner: canAct(poisoner) && !choices.poisoner,
+    bard: canAct(bard) && (!bardTargets || !bardRuled),
+    hero: canAct(hero) && !choices.hero,
+    cleric: canAct(cleric) && !choices.cleric,
+    villain: villainCanAct && (!choices.villain || (villain?.role === 'Vampire' && !choices.spawn)),
+    assassin: assassinCanAct && !choices.assassin,
+  };
+
+  /** @type {Map<string, Outcome>} */
+  const outcomes = new Map();
+  const luckyUsed = new Set(input.luckyUsedBy);
+  const grimSurvived = new Set(input.grimSurvivedBy);
+  /** @param {string} id @param {string} cause @param {boolean} dead @param {boolean} publicDead */
+  const add = (id, cause, dead, publicDead = dead) => {
+    const previous = outcomes.get(id);
+    outcomes.set(id, { playerId: id, causes: [...(previous?.causes ?? []), cause],
+      dead: dead || !!previous?.dead, publicDead: publicDead || !!previous?.publicDead });
+  };
+  /** @param {string} id @param {string} cause @param {'execution' | 'villain' | 'grandparent' | 'assassin'} source */
+  const kill = (id, cause, source) => {
+    if (!byId.has(id) || (source !== 'execution' && deadAtStart.has(id))) return false;
+    if (outcomes.get(id)?.dead) {
+      if (choices.executed === id) return false;
+      add(id, cause, true);
+      return source === 'villain';
+    }
+    if (source === 'villain' && effective(cleric) && choices.cleric !== cleric?.id && choices.cleric === id) {
+      add(id, 'NO KILL!  Villain stopped by Cleric', false);
+      return false;
+    }
+    if (source === 'villain' || source === 'grandparent') {
+      if (bardActive && goodPair(choices.bard) && choices.bard?.includes(id)) {
+        add(id, 'NO KILL!  ' + (source === 'villain' ? 'Villain stopped by Bard' : 'Saved by Bard'), false);
+        return false;
+      }
+      if (effective(townguard) && goodPair(choices.townguard) && choices.townguard?.includes(id)) {
+        add(id, 'NO KILL!  ' + (source === 'villain' ? 'Villain stopped by Townguard' : 'Saved by Townguard'), false);
+        return false;
+      }
+      if (has(id, 'Lucky') && !luckyUsed.has(id)) {
+        luckyUsed.add(id);
+        add(id, 'NO KILL! Saved by Lucky', false);
+        return false;
+      }
+    }
+    const target = byId.get(id);
+    if (target?.role === 'Grim Reaper' && !grimSurvived.has(id) && !temporary(id) && !has(id, 'Drunk') && source !== 'assassin') {
+      grimSurvived.add(id);
+      add(id, `${cause} · Grim Reaper secretly survives`, false, true);
+      return false;
+    }
+    add(id, cause, true);
+    return true;
+  };
+  const spentAssassin = assassinCanAct && !!choices.assassin && choices.assassin !== assassin?.id;
+  const spentAssassinTarget = spentAssassin && effective(assassin) ? choices.assassin : undefined;
+  if (choices.executed) kill(choices.executed, 'Executed Today', 'execution');
+  let magicianSuccession;
+  if (villainCanAct && effective(villain) && choices.villain &&
+    !(villain?.role === 'Grim Reaper' && choices.villain === villain.id)) {
+    if (kill(choices.villain, 'Killed by Villain', 'villain')) {
+      const grandparent = byRole.get('Grandparent');
+      if (grandparent && choices.villain === choices.grandchild && effective(grandparent)) {
+        kill(grandparent.id, 'Villain killed grandchild', 'grandparent');
+      }
+      if (villain?.role === 'Mad Magician' && choices.villain === villain.id) {
+        const successor = players.find(player => player.id !== villain.id && player.type === 'minion' && canAct(player) &&
+          !(spentAssassinTarget === player.id));
+        if (successor) magicianSuccession = { from: villain.id, to: successor.id };
+      }
+    }
+  }
+  if (spentAssassinTarget) kill(spentAssassinTarget, 'Assassinated', 'assassin');
+
+  const ravenDeath = ravenkeeper && choices.executed !== ravenkeeper.id && outcomes.get(ravenkeeper.id)?.dead;
+  const minion = players.find(player => player.type === 'minion');
+  const twin = byRole.get('Evil Twin');
+  const twinSuccession = minion && twin && deadAtStart.has(minion.id) && effective(twin) ? { from: minion.id, to: twin.id } : undefined;
+  const abilityUsed = new Set();
+  for (const player of players) {
+    const assess = {
+      Poisoner: choices.poisoner, Bard: bardTargets && bardRuled, Spy: choices.spy,
+      Gravekeeper: choices.executed, 'Fortune Teller': validPair(choices.fortuneTeller), Hero: choices.hero,
+      Cleric: choices.cleric && choices.cleric !== player.id, Dreamer: true, Bedmaker: validPair(choices.bedmaker), Assassin: spentAssassin,
+    };
+    if (effective(player) && (player.type === 'villain' ? villainCanAct && choices.villain &&
+      !(player.role === 'Grim Reaper' && player.id === choices.villain) : assess[/** @type {keyof typeof assess} */ (player.role)])) abilityUsed.add(player.id);
+  }
+  if (ravenDeath && ravenkeeper && choices.ravenkeeper && !temporary(ravenkeeper.id) && !has(ravenkeeper.id, 'Drunk')) abilityUsed.add(ravenkeeper.id);
+  if (twinSuccession) abilityUsed.add(twinSuccession.to);
+  const mastermind = byRole.get('Mastermind');
+  const executionDied = choices.executed && outcomes.get(choices.executed)?.dead;
+  const saintExecuted = !input.mastermindDay && executionDied && has(choices.executed, 'Saint');
+  const verdict = input.mastermindDay ? (executionDied ? 'evil' : 'good') : saintExecuted ? 'evil'
+    : executionDied && villain?.id === choices.executed ? (effective(mastermind) ? 'last-day' : 'good') : undefined;
+  return { outcomes: [...outcomes.values()], waiting, heroStopped, villainCanAct: !!villainCanAct, reaperBlockedByDayDeath,
+    eligiblePlayers: players.filter(eligible).map(player => player.id),
+    poisoned, bardHasTargets: !!bardTargets, bardDrunkOptions, bardRuled, impaired: players.filter(p => temporary(p.id) || has(p.id, 'Drunk')).map(p => p.id),
+    assassinUsed: !!input.assassinUsed || spentAssassin, luckyUsedBy: [...luckyUsed], grimSurvivedBy: [...grimSurvived],
+    ravenkeeper: ravenDeath ? ravenkeeper?.id : undefined, magicianSuccession, twinSuccession, verdict,
+    verdictReason: saintExecuted ? 'saint' : input.mastermindDay ? 'mastermind' : verdict ? 'villain' : undefined,
+    bedmakerCount: validPair(choices.bedmaker) ? choices.bedmaker?.filter(id => abilityUsed.has(id)).length : undefined };
+}

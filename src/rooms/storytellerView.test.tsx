@@ -80,7 +80,7 @@ test('the roster views share edits and the Game room menu holds only room settin
   const role = roster.getByRole('combobox', { name: 'Jordan Reyes role' });
   fireEvent.change(role, { target: { value: (within(role).getByRole('option', { name: 'Oracle' }) as HTMLOptionElement).value } });
   fireEvent.change(roster.getByRole('combobox', { name: 'Jordan Reyes stance' }), { target: { value: 'evil' } });
-  const player = within(roster.getByRole('list', { name: 'Player Reference' }));
+  const player = within(roster.getByRole('listitem', { name: 'Jordan Reyes' }));
   fireEvent.click(player.getByRole('checkbox', { name: 'Killed' }));
   fireEvent.click(player.getByRole('checkbox', { name: 'Final Vote' }));
 
@@ -91,8 +91,12 @@ test('the roster views share edits and the Game room menu holds only room settin
   expect(roster.getByRole('combobox', { name: 'Spy stance' })).toHaveValue('evil');
   fireEvent.click(roster.getByRole('button', { name: 'Player Reference', exact: true }));
   expect(roster.getByRole('combobox', { name: 'Jordan Reyes role' })).toHaveDisplayValue('Spy');
-  expect(roster.getByRole('checkbox', { name: 'Killed' })).toBeChecked();
-  expect(roster.getByRole('checkbox', { name: 'Final Vote' })).toBeChecked();
+  const restored = within(roster.getByRole('listitem', { name: 'Jordan Reyes' }));
+  expect(restored.getByRole('checkbox', { name: 'Killed' })).toBeChecked();
+  expect(restored.getByRole('checkbox', { name: 'Final Vote' })).toBeChecked();
+  fireEvent.change(restored.getByRole('combobox', { name: 'Jordan Reyes role' }), { target: { value: '' } });
+  expect(restored.getByRole('checkbox', { name: 'Killed' })).toBeChecked();
+  expect(restored.getByRole('checkbox', { name: 'Final Vote' })).toBeChecked();
 });
 
 test('the GM can replace the computed Bedmaker number and send it as the choice result', async () => {

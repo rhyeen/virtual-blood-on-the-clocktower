@@ -46,6 +46,7 @@ export function useRoomPublisher(credentials: Credentials | undefined, initialRe
     if (!id || !token) return;
     let revision = initialRevision;
     let sent: string | undefined;
+    let pending: { update: string; id: string } | undefined;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const sync = async () => {
@@ -53,13 +54,18 @@ export function useRoomPublisher(credentials: Credentials | undefined, initialRe
         sent = baseline.current.serialized;
         if (active) setAcknowledged(sent);
       }
-      const update = latest.current;
+      const latestUpdate = latest.current;
+      if (!pending && latestUpdate && latestUpdate !== sent) {
+        pending = { update: latestUpdate, id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
+      }
       let wait = 450;
-      if (update && update !== sent) {
+      if (pending) {
+        const { update, id: publicationId } = pending;
         try {
-          const result = await roomRequest<{ revision: number }>(`/${id}/publish`, token, { ...JSON.parse(update), revision });
+          const result = await roomRequest<{ revision: number }>(`/${id}/publish`, token, { ...JSON.parse(update), revision, publicationId });
           revision = result.revision;
           sent = update;
+          pending = undefined;
           if (active) { setError(''); setAcknowledged(update); }
         } catch (failure) {
           if (!active) return;

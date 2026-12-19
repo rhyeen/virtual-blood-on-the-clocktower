@@ -13,8 +13,9 @@ export function readBluffParagraph(paragraph: string) {
   return undefined;
 }
 
-export function openingBluffRoles(inbox: PlayerMessage[]) {
+export function deliveredBluffRoles(inbox: PlayerMessage[]) {
   for (const message of [...inbox].reverse()) {
+    if (message.kind === 'bluffs') return message.roles;
     if (message.phase !== 'opening') continue;
     for (const text of [...message.messages].reverse()) {
       for (const paragraph of text.split(/\n\s*\n/)) {

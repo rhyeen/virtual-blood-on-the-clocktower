@@ -1,14 +1,15 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Credentials, MessageResponse, phaseTitle, PlayerMessage, PlayerRoom, roomRequest } from './api';
-import { PlayerEntries, SavedEntry } from './deductions';
+import { playerKey, PlayerEntries, SavedEntry } from './deductions';
 import { PlayerDialog } from './PlayerDialog';
-import { OpeningInstruction, RoleDetails, roleName } from './RoleReference';
+import { BluffRolesLink, OpeningInstruction, RoleDetails, roleName } from './RoleReference';
 import { roleDescription } from './reference';
 
 function messageTitle(message: PlayerMessage) {
   switch (message.kind) {
     case 'role': return 'Your role';
     case 'trait': return 'Your traits';
+    case 'bluffs': return 'Villain bluffs';
     case 'result': return `${roleName(message.role)} result`;
     case 'note': return 'From your storyteller';
     case 'choice': return 'Your choice is needed';
@@ -20,16 +21,23 @@ function messagePhase(message: PlayerMessage) {
   return message.phase && phaseTitle(message.phase);
 }
 
-function MessageText({ message, interactive = true }: { message: PlayerMessage; interactive?: boolean }) {
-  return <>{message.kind === 'role' && <div className="assigned-role-message"><strong>{roleName(message.role)}</strong><RoleDetails role={message.role} /></div>}
+function MessageText({ message, interactive = true, alignment }: { message: PlayerMessage; interactive?: boolean; alignment?: PlayerRoom['alignment'] }) {
+  return <>{message.kind === 'role' && <div className="assigned-role-message"><strong>{roleName(message.role)}</strong><RoleDetails role={message.role} alignment={alignment} /></div>}
     {message.kind === 'trait' && message.traits.map(trait => <div className="assigned-role-message" key={trait}><strong>{trait}</strong><RoleDetails role={trait} /></div>)}
+    {message.kind === 'bluffs' && <div className="opening-bluff-options">
+      <p>These are the roles you can pretend to be. You won’t gain their abilities.</p>
+      <BluffRolesLink roles={message.roles} />
+    </div>}
     {message.messages.map((text, index) => message.phase === 'opening' && interactive ? <OpeningInstruction text={text} key={index} /> :
       <p className="private-message" key={index}>{text}</p>)}
   </>;
 }
 
 export function openingInstructions(inbox: PlayerMessage[]) {
-  return Array.from(new Set(inbox.filter(message => message.phase === 'opening' && message.kind !== 'role').flatMap(message => message.messages)));
+  // A role notification starts a new assignment. Earlier instructions stay in Message History.
+  const assignmentStart = inbox.map(message => message.kind).lastIndexOf('role');
+  return Array.from(new Set(inbox.slice(assignmentStart + 1).filter(message => message.phase === 'opening' &&
+    message.response?.kind !== 'closed').flatMap(message => message.messages)));
 }
 
 export function savedResponse(message: PlayerMessage): SavedEntry | undefined {
@@ -90,10 +98,11 @@ export function MessagePrompt({ message, room, auth, opening, onResponse, snooze
   };
   return <PlayerDialog title={messageTitle(message)} alert={!continuing || !!result} snooze={continuing || sending ? undefined : snooze} showing={showing}>
     <form className="message-prompt" onSubmit={submit}>
-      <MessageText message={message} interactive={!continuing} />
+      <MessageText message={message} interactive={!continuing} alignment={message.kind === 'role' && message.role === room.role ? room.alignment : undefined} />
       {choice && !continuing && referenceRole && <details className="choice-reference">
         <summary>{roleName(referenceRole)} ability</summary>
-        <RoleDetails role={referenceRole} opening={referenceRole === room.role ? opening.filter(text => !message.messages.includes(text)) : undefined} />
+        <RoleDetails role={referenceRole} alignment={referenceRole === room.role ? room.alignment : undefined}
+          opening={referenceRole === room.role ? opening.filter(text => !message.messages.includes(text)) : undefined} />
       </details>}
       {choice && <div className="player-choices">{actions.map((action, index) => {
         const value = continuing ? lockedValues?.[index]?.value ?? '' : values[action.id] || '';
@@ -102,8 +111,12 @@ export function MessagePrompt({ message, room, auth, opening, onResponse, snooze
             onChange={event => entries.saveDraft(draftKey(action.id), action.label, event.target.value)}>
             {continuing ? <option value={value}>{value}</option> : <>
               <option value="">Select an option</option>
-              {action.options.map(option => <option key={option.value} value={option.value}
-                disabled={actions.some(other => other.id !== action.id && values[other.id] === option.value)}>{option.label}</option>)}
+              {action.options.map(option => {
+                const player = room.players.find(player => playerKey(player.name) === playerKey(option.value) && playerKey(player.name) === playerKey(option.label));
+                return <option key={option.value} value={option.value} disabled={actions.some(other => other.id !== action.id && values[other.id] === option.value)}>
+                  {player ? `${option.label} · ${player.killed ? 'Killed' : 'Alive'}` : option.label}
+                </option>;
+              })}
             </>}
           </select>
         </label>;

@@ -1,6 +1,6 @@
 import { ChangeEvent, FunctionComponent, ReactElement, useMemo, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
-import { buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptDelivery } from '../rooms/delivery';
+import { buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptAnchor, promptDelivery, promptKey } from '../rooms/delivery';
 import { hasDistinctPlayers } from '../utils/playerChoices';
 import { shuffleArray } from '../utils/shuffle';
 import { StorytellerText } from './StorytellerText';
@@ -152,7 +152,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[1]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[1]} data-sibling-selection={p === props.gossipmongerChoices[1]}>{p}</option>)}
         </select>
         <select
           className="playerChoice"
@@ -166,7 +166,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[0]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[0]} data-sibling-selection={p === props.gossipmongerChoices[0]}>{p}</option>)}
         </select>
         {!!response && <CopyText deliver="result" text={response} onCopy={copyText} />}
       </div>
@@ -273,7 +273,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           onChange={(e) => props.setGrandParentChoice(selectPlayer(e))}
         >
           <option value={''} key="_NULL">Select Grandchild</option>
-          {playerCharacters.filter(c => c.isGood).map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
+          {playerCharacters.filter(c => c.isGood && c.player !== grandParent.player).map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
         </select>
       </div>
     )]);
@@ -317,7 +317,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[1]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[1]} data-sibling-selection={p === props.townguardChoices[1]}>{p}</option>)}
         </select>
         <select
           className="playerChoice"
@@ -331,7 +331,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[0]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[0]} data-sibling-selection={p === props.townguardChoices[0]}>{p}</option>)}
         </select>
       </div>
     )]);
@@ -352,7 +352,8 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           onChange={(e) => props.setFortuneTellerChoice(selectPlayer(e))}
         >
           <option value={''} key="_NULL">Select Register as Villain</option>
-          {playerCharacters.filter(c => c.type !== 'villain').map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
+          {playerCharacters.filter(c => c.type !== 'villain' && !trs.some(trait => trait.role === 'Recluse' && trait.player === c.player))
+            .map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
         </select>
       </div>
     )]);
@@ -546,7 +547,10 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
       <div className="prompt-list">
         {cards.map(({ recipient, impaired, body, controls }, index) => {
           const delivery = promptDelivery(recipient, props.delivery);
-          return <PromptCard key={index} recipient={recipient} impairment={impaired ? 'Drunk' : undefined}
+          const id = promptKey(recipient);
+          const first = cards.findIndex(card => promptKey(card.recipient) === id) === index;
+          return <PromptCard key={index} recipient={recipient} anchor={first ? promptAnchor(id) : undefined} returnToQueue={!!delivery}
+            impairment={impaired ? 'Drunk' : undefined}
             controls={displayPlayerPrompt(controls, recipient.player, delivery, impaired)}>
             {displayPlayerPrompt(body, recipient.player, delivery, impaired)}
           </PromptCard>;

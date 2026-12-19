@@ -328,12 +328,17 @@ select { max-width: 100%; }
 .phase-broadcast p, .room-hint { color: var(--muted); font-size: 12px; }
 .prompt-queue { margin-bottom: 14px; }
 .prompt-queue .panel-heading { flex-wrap: wrap; }
+.queue-actions a { text-decoration: none; }
+.prompt-card[id], .ravenkeeper-note[id], #prompt-queue { scroll-margin-block-start: 12px; }
+.prompt-card:target, .ravenkeeper-note:target { outline: 2px solid var(--active-border); }
+.prompt-back { display: inline-block; margin: 0 12px 10px; color: var(--gold); font-size: 12px; }
 .queue-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .queue-order { border-top: 1px solid var(--line-soft); padding: 8px 14px; color: var(--muted); font-size: 12px; }
 .queue-order summary { cursor: pointer; color: var(--gold); }
 .queue-order ol { margin: 6px 0 0; padding-left: 19px; }
 .queue-order li { padding: 3px 0; }
-.queue-order li span + span { margin-left: 10px; color: var(--gold); }
+.queue-order li span { margin-left: 10px; color: var(--gold); }
+.queue-order li a { color: var(--text); text-underline-offset: 2px; }
 .prompt-results { display: grid; gap: 8px; padding: 0 14px 12px; }
 .prompt-result { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
 .prompt-result h3 { font-size: 14px; }
@@ -348,6 +353,8 @@ select { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) { .waiting-for-result > span { animation: none; } }
 .phase-view { min-width: 0; }
 .bluff-panel { margin-bottom: 12px; }
+.bluff-panel-actions { border-top: 1px solid var(--line-soft); padding: 10px 14px; }
+.bluff-send { display: grid; justify-items: start; gap: 4px; }
 .bluff-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 6px; padding: 0 14px 14px; }
 .bluff-choice { display: flex; align-items: center; gap: 7px; min-height: 33px; padding: 5px 8px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--field); cursor: pointer; }
 .bluff-choice:has(input:checked) { border-color: #816449; color: var(--gold); }
@@ -447,7 +454,7 @@ select { max-width: 100%; }
 .room-tabs button { position: relative; display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 44px; padding: 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); font-weight: 650; }
 .room-tabs button[aria-pressed='true'] { border-color: var(--active-border); background: var(--active-surface); color: var(--gold); }
 @media (max-width: 380px) { .room-tabs button { font-size: 13px; } }
-.public-players li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line-soft); }
+.public-players > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line-soft); }
 .public-players [data-self='true'] { background: var(--field); }
 .public-name { min-width: 0; display: grid; justify-items: start; }
 .public-name small, .public-vote, .you-label { color: var(--muted); font-size: 12px; }
@@ -558,8 +565,9 @@ select { max-width: 100%; }
 .private-message { padding: 9px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--field); white-space: pre-line; overflow-wrap: anywhere; }
 .opening-instruction, .opening-bluff-options { display: grid; gap: 8px; }
 .bluff-role-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.bluff-role-list li { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--field); }
-.bluff-role-list h3 { font-size: 15px; }
+.bluff-role-list > li { min-width: 0; padding: 12px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--field); }
+.bluff-role-list h3 { color: var(--text); font-size: 15px; line-height: 1.25; }
+.bluff-role-list p { overflow-wrap: anywhere; }
 .player-notes { display: grid; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
 .player-notes label { display: grid; gap: 5px; font-size: 13px; font-weight: 650; }
 .player-notes textarea { width: 100%; min-width: 0; font-weight: 400; }

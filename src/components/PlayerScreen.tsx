@@ -74,6 +74,7 @@ export const PlayerScreen: FunctionComponent<Props> = ({ characters, traits, upd
                 assignedNames={management && !character.player ? undefined : assignedNames}
                 assignPlayer={seats && management ? name => management.changeRole(name, index) : undefined}
                 showShareUnused={showShareUnused}
+                voteEligible={management?.playerStates?.find(player => character.player && playerNameKey(player.name) === playerNameKey(character.player))?.publicDead}
                 onPlayerFocusChange={focused => setEditingIndex(current => focused ? index : current === index ? undefined : current)}
                 traits={character.player ? traits.filter(trait => trait.player && playerNameKey(trait.player) === playerNameKey(character.player!)).map(trait => trait.role) : []} />
             ))}

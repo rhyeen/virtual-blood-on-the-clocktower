@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { Game } from '../components/Game';
 import { PlayerScreen, TraitPanel } from '../components/PlayerScreen';
@@ -251,6 +251,67 @@ test.each([
     expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')?.actions).toEqual(delivery?.actions);
     expect(request).not.toHaveBeenCalled();
   } finally {
+    request.mockRestore();
+    sync.mockRestore();
+  }
+});
+
+test('removing a past target reopens the earlier action, then the next action and its manual result', async () => {
+  const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
+  const originalShow = HTMLDialogElement.prototype.showModal;
+  const originalClose = HTMLDialogElement.prototype.close;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const initial: GmRoom = {
+    phase: 'lobby', turn: 0, revision: 0, snapshot: null, answers: [], networkAddresses: [], directMessages: [], players: [], gameMaster: storyteller,
+    seats: ['Pat Kim', 'Avery Lee', 'Jordan Reyes', 'Casey Ly'].map((name, index) => ({ id: String(index), name, approved: true })),
+  };
+  const gameWith = (room: GmRoom) => <Game online={{ credentials: { id: 'rewind-prompts00', token: 'gm' }, initial, room }} />;
+  try {
+    const { rerender } = render(gameWith(initial));
+    for (const [role, player] of [['Poisoner', 'Pat Kim'], ['Bedmaker', 'Avery Lee'], ['Gossipmonger', 'Jordan Reyes'], ['Oracle', 'Casey Ly']]) {
+      fireEvent.change(screen.getByRole('combobox', { name: `${role} player` }), { target: { value: player } });
+    }
+    const night = () => fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
+    const send = (player: string) => fireEvent.click(screen.getByRole('button', { name: `Send to phone for ${player}` }));
+    const actions = () => sync.mock.calls.at(-1)?.[2]?.delivery.flatMap(entry => entry.actions.map(action => action.id));
+    night();
+    fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
+    send('Pat Kim');
+    const poisoner = { turn: 1, name: 'Pat Kim', action: 'poisoner', value: 'Casey Ly' };
+    rerender(gameWith({ ...initial, answers: [poisoner] }));
+    send('Avery Lee');
+    expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1']);
+    fireEvent.click(screen.getByRole('button', { name: 'Players', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Player Reference', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Casey Ly', exact: true }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Remove Casey Ly?' })).getByRole('button', { name: 'Remove player' }));
+    const remaining = { ...initial, seats: initial.seats.filter(seat => seat.name !== 'Casey Ly') };
+    rerender(gameWith(remaining));
+    night();
+    expect(actions()).toEqual(['poisoner']);
+    expect(screen.getByText('Waiting for Pat Kim to reply on their phone.')).toBeVisible();
+    rerender(gameWith({ ...remaining, answers: [{ ...poisoner, value: 'Jordan Reyes' }] }));
+    expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1']);
+    fireEvent.click(screen.getByRole('button', { name: 'Record reply here' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Bedmaker first player' }), { target: { value: 'Jordan Reyes' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Bedmaker second player' }), { target: { value: 'Pat Kim' } });
+    expect(screen.getByRole('button', { name: 'Finish night' })).toBeDisabled();
+    const result = within(screen.getByRole('form', { name: 'Result for Avery Lee' }));
+    fireEvent.change(result.getByRole('combobox'), { target: { value: '2' } });
+    fireEvent.click(result.getByRole('button', { name: 'Send result' }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/rewind-prompts00/result', 'gm', {
+      id: '1', turn: 1, role: 'Bedmaker', manual: true, targets: ['Jordan Reyes', 'Pat Kim'], message: '2 players used their ability tonight.',
+    }));
+    expect(await result.findByText(/Sent to Avery Lee/)).toBeVisible();
+    rerender(gameWith({ ...remaining, turn: 1, answers: [{ ...poisoner, value: 'Jordan Reyes' }],
+      manualResults: [{ seatId: '1', role: 'Bedmaker', targets: ['Jordan Reyes', 'Pat Kim'], result: '2 players used their ability tonight.', acknowledged: true }] }));
+    expect(result.getByText(/Acknowledged by Avery Lee/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Finish night' })).toBeEnabled();
+  } finally {
+    HTMLDialogElement.prototype.showModal = originalShow;
+    HTMLDialogElement.prototype.close = originalClose;
     request.mockRestore();
     sync.mockRestore();
   }

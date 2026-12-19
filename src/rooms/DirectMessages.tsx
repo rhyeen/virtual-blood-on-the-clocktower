@@ -82,11 +82,11 @@ export function Conversation({ room, auth, contact, close, snooze, showing, entr
   const { busy, error, run } = useMessageRequest(auth);
   const messages = room.directMessages.filter(message => otherContact(message, room.selfId).id === contact.id);
   const unread = [...messages].reverse().find(message => message.to.id === room.selfId && !message.seenAt)?.id;
-  const reachable = room.contacts.some(person => person.id === contact.id);
+  const reachable = !room.ended && room.contacts.some(person => person.id === contact.id);
   const { id, token } = auth;
   useEffect(() => {
-    if (showing && unread) void roomRequest(`/${id}/message-read`, token, { id: unread }).catch(() => {});
-  }, [id, token, unread, showing]);
+    if (showing && unread && !room.ended) void roomRequest(`/${id}/message-read`, token, { id: unread }).catch(() => {});
+  }, [id, token, unread, showing, room.ended]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!body.trim()) return;
@@ -94,10 +94,10 @@ export function Conversation({ room, auth, contact, close, snooze, showing, entr
     if (result) entries.remember(result.message ? [savedDirectMessage(result.message)] : [], [draftId]);
   };
   return <PlayerDialog title={`Messages with ${contact.name}`} close={close} snooze={snooze} showing={showing}>
-    <p className="message-visibility">The storyteller can read these messages.</p>
+    <p className="message-visibility">{room.ended ? 'This game has ended. You can still read the conversation.' : 'The storyteller can read these messages.'}</p>
     {messages.length ? <ol className="direct-thread" aria-label="Conversation messages">{[...messages].reverse().map(message =>
       <DirectRecord key={message.id} message={message} title={message.from.id === room.selfId ? 'You' : message.from.name}>
-        {message.to.id === room.selfId && message.mode !== 'optional' && !message.response && <RequiredResponse auth={auth} message={message} entries={entries} />}
+        {!room.ended && message.to.id === room.selfId && message.mode !== 'optional' && !message.response && <RequiredResponse auth={auth} message={message} entries={entries} />}
       </DirectRecord>)}</ol> : <p className="message-visibility">No messages yet.</p>}
     {reachable && <form className="direct-compose" onSubmit={submit}>
       <label>Private message<textarea rows={3} value={body} disabled={busy}
@@ -114,14 +114,14 @@ export function ConversationList({ room, open }: { room: PlayerRoom; open: (cont
     const recorded = otherContact(message, room.selfId);
     const contact = room.contacts.find(person => person.id === recorded.id) ?? recorded;
     const item = conversations.get(contact.id) ?? { contact, attention: 0 };
-    if (needsAttention(message, room.selfId)) item.attention += 1;
+    if (!room.ended && needsAttention(message, room.selfId)) item.attention += 1;
     conversations.set(contact.id, item);
   }
   return <section className="panel conversation-list" aria-labelledby="conversations-title">
     <div className="panel-heading"><h2 id="conversations-title">Private conversations</h2></div>
     {conversations.size ? <ul>{Array.from(conversations.values()).map(({ contact, attention }) => <li key={contact.id}>
       <button type="button" onClick={() => open(contact)}>{contact.name}{attention > 0 && <span className="message-count" aria-label={`${attention} messages need attention`}>{attention}</span>}</button>
-    </li>)}</ul> : <p className="empty-state">Choose a name in Town to send a message.</p>}
+    </li>)}</ul> : <p className="empty-state">{room.ended ? 'There are no private conversations in this game.' : 'Choose a name in Town to send a message.'}</p>}
   </section>;
 }
 

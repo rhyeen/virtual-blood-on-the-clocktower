@@ -70,6 +70,25 @@ test('the town shows your role, and the catalog opens public details for other r
   expect(screen.getByText('Night')).toBeVisible();
 });
 
+test('the current role displays the assigned alignment and only its own opening information', () => {
+  const oracle: api.PlayerMessage = { kind: 'role', role: 'Oracle', id: 'old-role', phase: 'lobby', turn: 0, sentAt: date,
+    messages: [], response: { kind: 'acknowledged', at: date } };
+  const spy: api.PlayerMessage = { ...oracle, role: 'Spy', id: 'new-role', phase: 'opening', turn: 1 };
+  const clue: api.PlayerMessage = { ...room.inbox[0], id: 'new-clue', messages: ['Your new private instruction.'] };
+  const changed: PlayerRoom = { ...room, role: 'Spy', alignment: 'good', inbox: [oracle, ...room.inbox, spy, clue] };
+  const { update } = view(changed);
+  fireEvent.click(screen.getByRole('button', { name: 'Spy' }));
+  const sheet = within(screen.getByRole('dialog', { name: 'Spy' }));
+  expect(sheet.getByText('Minions · Good')).toBeVisible();
+  expect(sheet.getByText('Your new private instruction.')).toBeVisible();
+  expect(sheet.queryByText('Your private opening instruction.')).not.toBeInTheDocument();
+  update({ ...changed, alignment: 'evil' });
+  expect(sheet.getByText('Minions · Evil')).toBeVisible();
+  fireEvent.click(sheet.getByRole('button', { name: 'Close' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Message History' }));
+  expect(screen.getByText('Your private opening instruction.')).toBeInTheDocument();
+});
+
 test('game messages require an acknowledgment or valid choice and can be reviewed in the same modal', async () => {
   const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
   const info: api.PlayerMessage = { id: 'info', kind: 'info', phase: 'night', turn: 3, sentAt: date, messages: ['The storyteller sent information.'] };
@@ -87,6 +106,7 @@ test('game messages require an acknowledgment or valid choice and can be reviewe
   const action = within(await screen.findByRole('dialog', { name: 'Your choice is needed' }));
   expect(request).toHaveBeenCalledWith(`/${id}/acknowledge`, 'phone-token', { id: info.id });
   expect(action.getByRole('button', { name: 'Send choice' })).toBeDisabled();
+  expect(action.getByRole('option', { name: `${contact.name} · Killed` })).toBeEnabled();
   fireEvent.click(action.getByText('Spy ability'));
   expect(action.getByText(/You learn their role and traits/)).toBeVisible();
   fireEvent.change(action.getByRole('combobox', { name: 'Spy target' }), { target: { value: contact.name } });
@@ -187,6 +207,18 @@ test('rejoining keeps the pending choice locked until the answer is invalidated 
   expect(screen.getByText('This game has ended.')).toBeVisible();
 });
 
+test('a replaced choice excludes its obsolete result from the active role reference', () => {
+  const obsolete: api.PlayerMessage = { id: 'old-result', kind: 'result', role: 'Gossipmonger', replyTo: 'old-choice',
+    phase: 'opening', turn: 1, sentAt: date, messages: ['Obsolete ruling.'], response: { kind: 'closed', at: date } };
+  const fresh: api.PlayerMessage = { id: 'new-choice', kind: 'choice', phase: 'opening', turn: 1, sentAt: date, messages: [],
+    actions: [{ id: 'target', group: 'Gossipmonger', label: 'First player', expectsResult: true, options: [{ label: contact.name, value: contact.name }] }] };
+  view({ ...room, role: 'Gossipmonger', phase: 'opening', turn: 1, inbox: [...room.inbox, obsolete, fresh] });
+  const dialog = within(screen.getByRole('dialog', { name: 'Your choice is needed' }));
+  expect(dialog.getByRole('button', { name: 'Send choice' })).toBeVisible();
+  expect(dialog.queryByText('Obsolete ruling.')).not.toBeInTheDocument();
+  expect(dialog.getByText('Your private opening instruction.')).toBeInTheDocument();
+});
+
 test('the named Game Master and you come first, and delivered Villain bluffs remain readable in Town', async () => {
   localStorage.setItem(`clocktower:${id}:${room.selfId}:deductions`, JSON.stringify({ guesses: {
     Cleric: { status: 'assigned', player: contact.name, confidence: '?' },
@@ -226,6 +258,21 @@ test('the named Game Master and you come first, and delivered Villain bluffs rem
   const role = within(screen.getByRole('dialog', { name: 'Your Bluff Roles' }));
   expect(role.getByText(/privately ask the Storyteller/)).toBeVisible();
   fireEvent.click(role.getByRole('button', { name: 'Close' }));
+  const updatedBluffs: api.PlayerMessage = { id: 'night-bluffs', kind: 'bluffs', phase: 'night', turn: 3,
+    sentAt: date, roles: ['Grandparent', 'Gossipmonger'], messages: [] };
+  update({ ...villainRoom, phase: 'night', turn: 3, inbox: [delivered, updatedBluffs] });
+  fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+  const resend = within(screen.getByRole('dialog', { name: 'Villain bluffs' }));
+  fireEvent.click(resend.getByRole('button', { name: 'View Your Bluff Roles' }));
+  const updatedRoleList = within(screen.getByRole('dialog', { name: 'Your Bluff Roles' }));
+  expect(updatedRoleList.getAllByRole('heading', { level: 3 }).map(heading => heading.textContent)).toEqual(['Grandparent', 'Gossipmonger']);
+  fireEvent.click(updatedRoleList.getByRole('button', { name: 'Close' }));
+  fireEvent.click(resend.getByRole('button', { name: 'Acknowledge' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(within(self).getByRole('button', { name: 'View Your Bluff Roles' }));
+  const latestRoles = within(screen.getByRole('dialog', { name: 'Your Bluff Roles' }));
+  expect(latestRoles.getAllByRole('heading', { level: 3 }).map(heading => heading.textContent)).toEqual(['Grandparent', 'Gossipmonger']);
+  fireEvent.click(latestRoles.getByRole('button', { name: 'Close' }));
   update({ ...villainRoom, phase: 'day', turn: 2, role: 'Spy', inbox: [delivered] });
   expect(town.queryByRole('button', { name: 'View Your Bluff Roles' })).not.toBeInTheDocument();
 });
@@ -276,6 +323,19 @@ test('private messages open on demand and preserve required replies', async () =
   fireEvent.click(reopened.getByRole('button', { name: 'Send reply' }));
   expect(await reopened.findByText('Reply sent.')).toBeVisible();
   expect(request).toHaveBeenCalledWith(`/${id}/message-respond`, 'phone-token', { id: direct.id, body: 'My preference.' });
+});
+
+test('ended rooms keep private conversations readable without response or sending controls', () => {
+  const request = jest.spyOn(api, 'roomRequest');
+  view({ ...room, ended: true, directMessages: [{ id: 'archived', from: storyteller, to: { id: room.selfId, name: room.name },
+    sentAt: date, body: 'A saved message from the GM.', mode: 'reply' }] });
+  fireEvent.click(screen.getByRole('button', { name: 'Message History' }));
+  const archive = within(screen.getByRole('region', { name: 'Private conversations' }));
+  fireEvent.click(archive.getByRole('button', { name: 'Storyteller' }));
+  const thread = within(screen.getByRole('dialog', { name: 'Messages with Storyteller' }));
+  expect(thread.getByText('A saved message from the GM.')).toBeVisible();
+  expect(thread.queryByRole('textbox')).not.toBeInTheDocument();
+  expect(request).not.toHaveBeenCalled();
 });
 
 test('role guesses, filtering, and confidence stay in sync with Town and survive a refresh', () => {

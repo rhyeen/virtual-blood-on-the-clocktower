@@ -22,19 +22,35 @@ describe('gameplay and save regressions', () => {
     expect(JSON.parse(savedGame()).characters.find(({ role }: Character) => role === 'Oracle').player).toBe('Ollie');
   });
 
-  test('keeps Night usable after a selected kill target is renamed on Players', () => {
+  test('keeps traits and target selections with a standalone player after renaming', () => {
     render(<App />);
     assignPlayers({ Oracle: 'Ollie', 'Mad Magician': 'Morgan', Spy: 'Sam' });
+    assignPlayers({ Lucky: 'Ollie' });
     clickButton('Night');
     chooseFor('Mad Magician', 'Ollie');
-    expect(results().getByText('Killed by Villain')).toBeVisible();
+    expect(results().getByText(/Saved by Lucky/)).toBeVisible();
     clickButton('Players');
     assignPlayers({ Oracle: 'Alex' });
     clickButton('Night');
 
-    expect(results().getByText('Must wait for mad magician')).toBeVisible();
-    chooseFor('Mad Magician', 'Alex');
-    expect(results().getByText('Killed by Villain')).toBeVisible();
+    expect(results().getByText('Alex')).toBeVisible();
+    expect(results().getByText(/Saved by Lucky/)).toBeVisible();
+  });
+
+  test('commits an execution victory only after confirming the corresponding death', () => {
+    render(<App />);
+    assignPlayers({ 'Mad Magician': 'Morgan', Spy: 'Sam' });
+    clickButton('Night');
+    const execution = screen.getByRole('combobox', { name: 'Daytime execution' });
+    choose(execution, 'Morgan');
+    expect(results().getByText('Executed Today')).toBeVisible();
+    clickButton('Reset Night Phase');
+    expect(JSON.parse(savedGame()).winner).toBeUndefined();
+
+    choose(execution, 'Morgan');
+    fireEvent.click(results().getByRole('checkbox', { name: 'Killed' }));
+    clickButton('Reset Night Phase');
+    expect(JSON.parse(savedGame()).winner).toBe('good');
   });
 
   test('does not wake a Ravenkeeper whose kill was blocked', () => {
@@ -147,7 +163,7 @@ describe('gameplay and save regressions', () => {
     expect(screen.queryByText(/If you wish to use your one-time ability/)).not.toBeInTheDocument();
   });
 
-  test('does not let the Hero stop a second villain kill after resetting the night', () => {
+  test('lets the Hero stop the Villain again on the next night', () => {
     render(<App />);
     assignPlayers({ Hero: 'Hale', Oracle: 'Ollie', 'Mad Magician': 'Morgan', Spy: 'Sam' });
     clickButton('Night');
@@ -156,18 +172,15 @@ describe('gameplay and save regressions', () => {
     expect(prompt('Mad Magician').getByText(/The Hero stopped you/)).toBeVisible();
     expect(results().queryByText('Killed by Villain')).not.toBeInTheDocument();
     clickButton('Reset Night Phase');
-    if (screen.queryByText('Hero:', { exact: true })) {
-      const heroChoice = prompt('Hero').queryByRole('combobox') as HTMLSelectElement | null;
-      if (heroChoice && !heroChoice.disabled) choose(heroChoice, 'Morgan');
-    }
+    chooseFor('Hero', 'Morgan');
     chooseFor('Mad Magician', 'Ollie');
 
     expect(results().queryByText('Must wait for hero')).not.toBeInTheDocument();
-    expect(prompt('Mad Magician').queryByText(/The Hero stopped you/)).not.toBeInTheDocument();
-    expect(results().getByText('Killed by Villain')).toBeVisible();
+    expect(prompt('Mad Magician').getByText(/The Hero stopped you/)).toBeVisible();
+    expect(results().queryByText('Killed by Villain')).not.toBeInTheDocument();
   });
 
-  test('restores both spent abilities when a saved game is loaded into a fresh session', () => {
+  test('restores the spent Assassin while keeping Hero available after loading a save', () => {
     const { unmount } = render(<App />);
     assignPlayers({ Assassin: 'Ash', Hero: 'Hale', Oracle: 'Ollie', 'Mad Magician': 'Morgan' });
     clickButton('Night');
@@ -180,9 +193,9 @@ describe('gameplay and save regressions', () => {
 
     render(<App />);
     clickButton('Night');
-    expect(screen.getByText(/Used abilities.*Assassin, Hero/)).toBeVisible();
+    expect(screen.getByText(/Used abilities.*Assassin/)).toBeVisible();
     expect(screen.queryByRole('combobox', { name: 'Assassin target or skip' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: 'Hero target' })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Hero target' })).toBeEnabled();
   });
 
   test('excludes the Spy from their own target options as the prompt requires', () => {

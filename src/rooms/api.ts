@@ -1,8 +1,8 @@
 export type Phase = 'lobby' | 'opening' | 'night' | 'day';
-export type PublicPlayer = { name: string; killed: boolean; finalVoteUsed: boolean };
+export type PublicPlayer = { id?: string; name: string; killed: boolean; finalVoteUsed: boolean };
 export type GamePhase = { phase: Phase; turn: number };
 export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact; ended?: boolean };
-export type Seat = { id: string; name: string; approved: boolean };
+export type Seat = { id: string; name: string; approved: boolean; awaitingPhone?: boolean };
 export type Contact = { id: string; name: string };
 export const storyteller: Contact = { id: 'storyteller', name: 'Storyteller' };
 export type MessageMode = 'optional' | 'acknowledge' | 'reply';
@@ -11,20 +11,26 @@ export type DirectMessage = {
   seenAt?: string; response?: { at: string }; replyTo?: string;
 };
 export type Action = { id: string; label: string; group: string; options: { value: string; label: string }[]; expectsResult?: boolean };
-export type ChoiceReply = { id: string; name: string; role: string; turn: number; expectsResult: boolean; result?: string };
-export type Answer = { turn: number; name: string; action: string; value: string };
+export type ChoiceReply = { id: string; name: string; role: string; turn: number; expectsResult: boolean; result?: string; acknowledged?: boolean };
+export type ManualResult = { seatId: string; role: string; targets: string[]; result: string; acknowledged?: boolean };
+export type PromptReceipt = { name: string; messages: string[]; role?: string; status?: MessageResponse['kind'] };
+export type Answer = { turn: number; name: string; action: string; value: string; instanceId?: string; playerId?: string; role?: string; assignmentVersion?: number };
 export type PrivateDelivery = { name: string; role: string; messages: string[]; actions: Action[] };
-export type Publication = GamePhase & { snapshot: string; roster: PublicPlayer[]; delivery: PrivateDelivery[]; removeSeat?: string };
-export type GmRoom = Town & { revision: number; snapshot: string | null; seats: Seat[]; answers: Answer[]; choiceReplies?: ChoiceReply[]; networkAddresses: string[]; directMessages: DirectMessage[] };
+export type RecordedAction = { name: string; role: string; selections: { action: string; value: string }[] };
+export type Publication = GamePhase & { snapshot: string; roster: (PublicPlayer & { assignmentVersion?: number })[];
+  delivery: PrivateDelivery[]; removeSeat?: string; manualActions?: RecordedAction[] };
+export type GmRoom = Town & { revision: number; snapshot: string | null; seats: Seat[]; answers: Answer[]; choiceReplies?: ChoiceReply[];
+  manualResults?: ManualResult[]; promptReceipts?: PromptReceipt[]; networkAddresses: string[]; directMessages: DirectMessage[]; openingCompleted?: boolean };
 export type MessageResponse = {
   kind: 'acknowledged' | 'closed' | 'archived'; at: string | null;
 } | { kind: 'answered'; at: string | null; values: { label: string; value: string }[] };
 export type PlayerMessage = {
   id: string; phase: Phase | null; turn: number; sentAt: string | null; messages: string[]; response?: MessageResponse;
 } & ({ kind: 'info' | 'note' } | { kind: 'role'; role: string } | { kind: 'trait'; traits: string[] } |
-  { kind: 'choice'; actions: Action[] } | { kind: 'result'; role: string; replyTo: string });
+  { kind: 'choice'; actions: Action[] } | { kind: 'result'; role: string; replyTo?: string } | { kind: 'bluffs'; roles: string[] });
 export type PlayerRoom = Town & {
   name: string; approved: boolean; role: string | null; inbox: PlayerMessage[];
+  alignment?: 'good' | 'evil';
   pendingResultChoices?: string[];
   knownTraits: string[];
   selfId: string; contacts: Contact[]; directMessages: DirectMessage[];

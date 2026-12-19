@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { actionRecords, roomAnswers } = require('./actionRecords.cjs');
 
 function addMessage(room, inbox, details, time) {
   inbox.push({ id: randomUUID(), phase: room.phase, turn: room.turn, sentAt: time, ...details });
@@ -26,13 +27,19 @@ function syncInbox(room, seat, entry, previousRole, time) {
   const groups = messageGroups(entry?.actions || []);
   const delivered = new Set(inbox.filter(message => message.turn === room.turn && message.kind !== 'note').flatMap(message => message.messages));
   const messages = [...new Set(entry?.messages)].filter(message => !delivered.has(message));
-  const answers = new Map(room.answers.filter(answer => answer.seatId === seat.id && answer.turn === room.turn)
+  const answers = new Map(roomAnswers(room).filter(answer => answer.seatId === seat.id && answer.turn === room.turn)
     .map(answer => [answer.action, answer.value]));
+  const invalidated = new Set(actionRecords(room).filter(record => record.seatId === seat.id &&
+    record.status === 'invalidated').flatMap(record => [record.messageId, record.result?.messageId]));
   for (const [index, message] of inbox.entries()) {
-    if (message.kind !== 'choice' || message.response) continue;
+    if (message.response) continue;
+    if (message.kind === 'result' && invalidated.has(message.id)) {
+      inbox[index] = { ...message, response: { kind: 'closed', at: time } };
+    }
+    if (message.kind !== 'choice') continue;
     const group = message.actions[0].group;
     const current = message.turn === room.turn && groups.get(group);
-    if (current && sameActions(current, message.actions)) {
+    if (current && !invalidated.has(message.id) && sameActions(current, message.actions)) {
       inbox[index] = { ...message, actions: current };
       groups.delete(group);
     } else {
@@ -58,7 +65,7 @@ function answerLabels(actions, answers) {
 }
 
 function answeredChoices(room, seat) {
-  const actions = new Set(room.answers.filter(answer => answer.seatId === seat.id && answer.turn === room.turn).map(answer => answer.action));
+  const actions = new Set(roomAnswers(room).filter(answer => answer.seatId === seat.id && answer.turn === room.turn).map(answer => answer.action));
   const latest = new Map();
   for (const message of seat.inbox) {
     if (message.kind === 'choice' && message.turn === room.turn) latest.set(message.actions[0].group, message);

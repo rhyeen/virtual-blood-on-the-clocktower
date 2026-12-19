@@ -1,5 +1,6 @@
 import { Character, CharacterType, Trait } from '../entities/characters';
 import type { PromptProgress } from '../rooms/delivery';
+import { legacyPlayers, nameKey, PlayerState } from '../engine/players';
 
 export const localGameKey = 'clocktower:offline-game';
 
@@ -15,13 +16,20 @@ const pairedChoices = [
 ] as const;
 
 type Player = string | undefined;
+export type RoleHandoff = { turn: number; player: string; role: string; previousPlayer: string; villain?: string };
 type GameSave = Record<typeof singleChoices[number], Player> &
   Record<typeof pairedChoices[number], [Player, Player]> & {
     characters: Character[];
     traits: Trait[];
+    playerStates: PlayerState[];
     assassinUsed: boolean;
-    heroUsed: boolean;
     luckyUsedBy: string[];
+    grimSurvivedBy: string[];
+    mastermindDay: boolean;
+    winner?: 'good' | 'evil';
+    offlineDeadAtStart?: string[];
+    dayStartedWithDeaths?: string[];
+    roleHandoff?: RoleHandoff;
     promptProgress?: PromptProgress;
   };
 
@@ -96,6 +104,23 @@ export function parseGameSave(text: string): GameSave {
     });
   });
   const traits = data.traits.map((value: unknown) => Trait.build(readRow(value)));
+  const playerStates: PlayerState[] = data.playerStates === undefined ? legacyPlayers(characters) : [];
+  if (data.playerStates !== undefined) {
+    if (!Array.isArray(data.playerStates)) throw new Error('The player records in this save are invalid.');
+    for (const player of data.playerStates) {
+      if (!isRecord(player) || typeof player.id !== 'string' || !player.id || typeof player.name !== 'string' || !player.name.trim()) {
+        throw new Error('A player record in this save is invalid.');
+      }
+      const name = player.name.trim();
+      if (playerStates.some(entry => entry.id === player.id || nameKey(entry.name) === nameKey(name))) {
+        throw new Error('A player record in this save is duplicated.');
+      }
+      const dead = readFlag(player.dead);
+      const version = player.assignmentVersion ?? 0;
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) throw new Error('A role assignment version is invalid.');
+      playerStates.push({ id: player.id, name, dead, publicDead: readFlag(player.publicDead, dead), finalVoteUsed: readFlag(player.finalVoteUsed), assignmentVersion: version });
+    }
+  }
   const lucky = traits.find(trait => trait.role === 'Lucky');
   if (lucky) lucky.includeInGame = true;
   else {
@@ -104,7 +129,19 @@ export function parseGameSave(text: string): GameSave {
     traits.push(enabled);
   }
   const luckyUsedBy = data.luckyUsedBy ?? [];
-  if (!stringList(luckyUsedBy)) throw new Error('The Lucky trait history in this save is invalid.');
+  const grimSurvivedBy = data.grimSurvivedBy ?? [];
+  if (!stringList(luckyUsedBy) || !stringList(grimSurvivedBy)) throw new Error('The night history in this save is invalid.');
+  const offlineDeadAtStart = data.offlineDeadAtStart;
+  if (offlineDeadAtStart !== undefined && !stringList(offlineDeadAtStart)) throw new Error('The start of the night in this save is invalid.');
+  const dayStartedWithDeaths = data.dayStartedWithDeaths;
+  if (dayStartedWithDeaths !== undefined && !stringList(dayStartedWithDeaths)) throw new Error('The start of the day in this save is invalid.');
+  let roleHandoff: RoleHandoff | undefined;
+  const transfer = data.roleHandoff;
+  if (isRecord(transfer) && typeof transfer.turn === 'number' && Number.isSafeInteger(transfer.turn) && transfer.turn >= 0 &&
+    typeof transfer.player === 'string' && typeof transfer.role === 'string' && typeof transfer.previousPlayer === 'string') {
+    roleHandoff = { turn: transfer.turn, player: transfer.player, role: transfer.role,
+      previousPlayer: transfer.previousPlayer, villain: readPlayer(transfer.villain) };
+  }
   const choices = {} as Pick<GameSave, typeof singleChoices[number] | typeof pairedChoices[number]>;
   for (const key of singleChoices) choices[key] = readPlayer(data[key]);
   for (const key of pairedChoices) {
@@ -115,9 +152,10 @@ export function parseGameSave(text: string): GameSave {
     choices[key] = [readPlayer(pair?.[0]), readPlayer(pair?.[1])];
   }
   return {
-    ...choices, characters, traits,
-    assassinUsed: readFlag(data.assassinUsed), heroUsed: readFlag(data.heroUsed),
-    luckyUsedBy,
+    ...choices, characters, traits, playerStates,
+    assassinUsed: readFlag(data.assassinUsed),
+    luckyUsedBy, grimSurvivedBy, mastermindDay: readFlag(data.mastermindDay), offlineDeadAtStart, dayStartedWithDeaths, roleHandoff,
+    winner: data.winner === 'good' || data.winner === 'evil' ? data.winner : undefined,
     promptProgress: readPromptProgress(data.promptProgress),
   };
 }
