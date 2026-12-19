@@ -1,5 +1,5 @@
 import { Character, CharacterType, Trait } from '../entities/characters';
-import type { PromptProgress } from '../rooms/delivery';
+import type { PromptAttempt, PromptProgress } from '../rooms/delivery';
 import { legacyPlayers, nameKey, PlayerState } from '../engine/players';
 import { DayState, emptyDay } from '../engine/day';
 import type { GamePhase } from '../rooms/api';
@@ -19,6 +19,7 @@ const pairedChoices = [
 
 type Player = string | undefined;
 export type RoleHandoff = { turn: number; player: string; role: string; previousPlayer: string; villain?: string };
+export type NightConfirmation = { id: string; previousDead: boolean; previousPublicDead: boolean; dead: boolean; publicDead: boolean };
 type GameSave = Record<typeof singleChoices[number], Player> &
   Record<typeof pairedChoices[number], [Player, Player]> & {
     characters: Character[];
@@ -33,6 +34,7 @@ type GameSave = Record<typeof singleChoices[number], Player> &
     dayStartedWithDeaths?: string[];
     roleHandoff?: RoleHandoff;
     promptProgress?: PromptProgress;
+    nightConfirmations: NightConfirmation[];
     day: DayState;
     localPhase?: GamePhase;
   };
@@ -89,8 +91,16 @@ function readPromptProgress(value: unknown): PromptProgress | undefined {
   const bluffs = value.sentBluffs;
   const sentBluffs = isRecord(bluffs) && typeof bluffs.stepId === 'string' && stringList(bluffs.roles)
     ? { stepId: bluffs.stepId, roles: bluffs.roles } : undefined;
+  const attempts: Record<string, PromptAttempt> = {};
+  if (isRecord(value.attempts)) for (const [id, attempt] of Object.entries(value.attempts)) {
+    if (!isRecord(attempt) || typeof attempt.version !== 'number' || !Number.isSafeInteger(attempt.version) || attempt.version < 1 || !Array.isArray(attempt.messages)) continue;
+    const messages = attempt.messages.flatMap(message => isRecord(message) && typeof message.name === 'string' && typeof message.text === 'string'
+      ? [{ name: message.name, text: message.text }] : []);
+    attempts[id] = { version: attempt.version, messages, manual: attempt.manual === true, choice: attempt.choice === true };
+  }
+  const done = isRecord(value.done) ? Object.fromEntries(Object.entries(value.done).flatMap(([id, flag]) => typeof flag === 'boolean' ? [[id, flag]] : [])) : undefined;
   return { turn: value.turn, sent: value.sent, skipped: value.skipped, current: value.current,
-    deadAtStart: value.deadAtStart, legacy: readFlag(value.legacy), sentBluffs };
+    deadAtStart: value.deadAtStart, legacy: readFlag(value.legacy), sentBluffs, attempts, done };
 }
 
 function readRow(value: unknown) {
@@ -181,12 +191,16 @@ export function parseGameSave(text: string): GameSave {
     }
     choices[key] = [readPlayer(pair?.[0]), readPlayer(pair?.[1])];
   }
+  const nightConfirmations: NightConfirmation[] = Array.isArray(data.nightConfirmations) ? data.nightConfirmations.flatMap(row =>
+    isRecord(row) && typeof row.id === 'string' && typeof row.previousDead === 'boolean' && typeof row.previousPublicDead === 'boolean' &&
+    typeof row.dead === 'boolean' && typeof row.publicDead === 'boolean' ? [{ id: row.id,
+      previousDead: row.previousDead, previousPublicDead: row.previousPublicDead, dead: row.dead, publicDead: row.publicDead }] : []) : [];
   return {
     ...choices, characters, traits, playerStates,
     assassinUsed: readFlag(data.assassinUsed),
     luckyUsedBy, grimSurvivedBy, mastermindDay: readFlag(data.mastermindDay), offlineDeadAtStart, dayStartedWithDeaths, roleHandoff,
     winner: data.winner === 'good' || data.winner === 'evil' ? data.winner : undefined,
-    promptProgress: readPromptProgress(data.promptProgress),
+    promptProgress: readPromptProgress(data.promptProgress), nightConfirmations,
     day: readDay(data.day), localPhase: readLocalPhase(data.localPhase),
   };
 }

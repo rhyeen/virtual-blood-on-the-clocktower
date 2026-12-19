@@ -79,7 +79,12 @@ function cleanPublication(body) {
       const options = action.options.map(option => ({ value: cleanName(option?.value), label: cleanName(option?.label) }));
       return { id: action.id, label: action.label, group: action.group, options, ...(action.expectsResult && { expectsResult: true }) };
     });
-    return { name: entry.name.trim(), role: entry.role, messages: entry.messages, actions };
+    const runs = entry.runs ?? [];
+    requireValue(Array.isArray(runs) && runs.length <= 30 && runs.every(run => run && typeof run.key === 'string' && run.key.length <= 180 &&
+      Number.isSafeInteger(run.version) && run.version > 0 && typeof run.role === 'string' && run.role.length <= 80 &&
+      ['choice', 'info', 'manual'].includes(run.mode) && (run.text === undefined || (typeof run.text === 'string' && run.text.length <= 3000))),
+      400, 'Invalid prompt delivery.');
+    return { name: entry.name.trim(), role: entry.role, messages: entry.messages, actions, ...(runs.length && { runs }) };
   });
   const manualActions = body.manualActions ?? [];
   requireValue(Array.isArray(manualActions) && manualActions.length <= 100, 400, 'Invalid recorded actions.');
@@ -172,23 +177,26 @@ function gmView(room) {
   return {
     ...town(room), revision: room.revision, snapshot: room.snapshot, networkAddresses, openingCompleted: openingCompleted(room),
     seats: room.seats.map(({ id, name, approved, awaitingPhone }) => ({ id, name, approved, awaitingPhone })),
-    answers: roomAnswers(room).map(({ seatId, playerId, instanceId, role, assignmentVersion, ...answer }) => ({ ...answer,
+    answers: roomAnswers(room).map(({ seatId, playerId, instanceId, role, assignmentVersion, promptVersion, ...answer }) => ({ ...answer,
+      ...(promptVersion && { promptVersion }),
       ...(room.roster.some(player => player.id === playerId && playerId !== undefined) && { playerId, instanceId, role, assignmentVersion }) })),
     actionRecords: actionRecords(room).filter(record => record.turn === room.turn),
     nightResolution: room.nightResolution,
     choiceReplies: room.seats.flatMap(seat => {
-      const results = new Map(seat.inbox.filter(message => message.kind === 'result').map(message => [message.replyTo, message]));
+      const results = new Map(seat.inbox.filter(message => message.kind === 'result' && message.response?.kind !== 'closed').map(message => [message.replyTo, message]));
       return answeredChoices(room, seat).map(message => ({
         id: message.id, name: seat.name, role: message.actions[0].group, turn: message.turn,
+        ...(message.promptVersion && { promptVersion: message.promptVersion }),
         expectsResult: message.actions.some(action => action.expectsResult), result: results.get(message.id)?.messages[0],
         ...(results.get(message.id)?.response?.kind === 'acknowledged' && { acknowledged: true }),
       }));
     }),
-    manualResults: room.seats.flatMap(seat => seat.inbox.flatMap(message => message.kind === 'result' && !message.replyTo && message.turn === room.turn
+    manualResults: room.seats.flatMap(seat => seat.inbox.flatMap(message => message.kind === 'result' && !message.replyTo && message.turn === room.turn && message.response?.kind !== 'closed'
       ? [{ seatId: seat.id, role: message.role, targets: message.targets, result: message.messages[0],
         ...(message.response?.kind === 'acknowledged' && { acknowledged: true }) }] : [])),
     promptReceipts: room.seats.flatMap(seat => seat.inbox.flatMap(message => message.turn === room.turn &&
       (message.kind === 'info' || message.kind === 'choice') ? [{ name: seat.name, messages: message.messages,
+        ...(message.promptKey && { promptKey: message.promptKey, promptVersion: message.promptVersion }),
         role: message.actions?.[0]?.group, status: message.response?.kind }] : [])),
     directMessages: room.directMessages || [],
   };
@@ -384,17 +392,19 @@ function updateRoom(room, save, action, identity, body) {
     requireValue(role && (!manual || role === body.role), 404, 'This submitted choice or role is no longer available.');
     requireValue(!manual || !answeredChoices(room, seat).some(message => message.actions[0].group === role), 409,
       'The player submitted a phone reply. Send the result from their reply.');
-    const delivered = seat.inbox.find(message => message.kind === 'result' && (manual
+    const delivered = seat.inbox.findLast(message => message.kind === 'result' && message.response?.kind !== 'closed' && (manual
       ? !message.replyTo && message.role === role && message.turn === room.turn && JSON.stringify(message.targets) === JSON.stringify(targets)
       : message.replyTo === choice.id));
     if (delivered) {
-      requireValue(delivered.messages[0] === text, 409, 'A result was already sent for this choice.');
-      return [200, { recorded: true }];
+      if (delivered.messages[0] === text) return [200, { recorded: true }];
+      requireValue(body.replace === true, 409, 'A result was already sent for this choice.');
     }
-    const inbox = [...seat.inbox];
     const time = new Date().toISOString();
+    const inbox = seat.inbox.map(message => message.id === delivered?.id && !message.response
+      ? { ...message, response: { kind: 'closed', at: time } } : message);
     addMessage(room, inbox, { kind: 'result', role, ...(choice ? { replyTo: choice.id } : { targets }), messages: [text] }, time);
-    const previous = actionRecords(room).find(record => record.turn === room.turn && record.seatId === seat.id && record.status === 'answered' &&
+    const previous = actionRecords(room).find(record => record.turn === room.turn && record.seatId === seat.id &&
+      ['answered', 'result-sent', 'acknowledged'].includes(record.status) &&
       (choice ? record.messageId === choice.id : record.source === 'manual' && record.role === role));
     const selections = previous?.selections?.map(({ action, value }) => ({ action, value })) ?? (manual
       ? targets.map((value, index) => ({ action: `manual-${index}`, value }))

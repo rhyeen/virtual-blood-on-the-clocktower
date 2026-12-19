@@ -245,6 +245,64 @@ test('a GM can send an edited, private result linked to an answered choice exact
   assert.deepEqual(results[0].messages, [reply.message]);
   assert.equal((await reopened(`${room}/gm`, { token: gm })).data.choiceReplies[0].result, reply.message);
   assert.equal((await reopened(`${room}/player`, morrow)).data.inbox.some(message => message.kind === 'result'), false);
+  const correction = { ...reply, message: 'One player registers as the Villain.', replace: true };
+  assert.equal((await reopened(`${room}/result`, { token: gm, body: correction })).status, 200);
+  const revised = (await reopened(`${room}/player`, replacement)).data.inbox.filter(message => message.kind === 'result');
+  assert.equal(revised[0].response.kind, 'closed');
+  assert.equal(revised[1].replyTo, choice.id);
+  assert.deepEqual(revised[1].messages, [correction.message]);
+  assert.equal(revised[1].response, undefined);
+});
+
+test('resending an edited action invalidates its previous answer and lets the player choose again', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const morrow = await joinPhone(api, room, gm, 'Morrow');
+  await api(`${room}/seat`, { token: gm, body: { id: morrow.seat, mode: 'approve' } });
+  const publish = (revision, version, text) => api(`${room}/publish`, { token: gm, body: { ...publication, revision, delivery: [
+    { name: 'Morrow', role: 'Mad Magician', messages: [], actions: [{ id: 'magician', group: 'Mad Magician', label: 'Target',
+      options: [option('Morrow'), option('Evan')] }], runs: [{ key: 'magician-step', version, role: 'Mad Magician', mode: 'choice', text }] },
+  ] } });
+  const read = async () => (await api(`${room}/player`, morrow)).data.inbox;
+  const answer = (message, value) => api(`${room}/choices`, { token: morrow.token,
+    body: { id: message.id, turn: 1, values: { magician: value } } });
+  assert.equal((await publish(0, 1, 'Choose your first target.')).status, 200);
+  const initial = (await read()).find(message => message.kind === 'choice');
+  assert.equal((await answer(initial, 'Morrow')).status, 200);
+  assert.equal((await publish(1, 2, 'Choose again using this prompt.')).status, 200);
+  const inbox = await read();
+  assert.equal(inbox.find(message => message.id === initial.id).response.values[0].value, 'Morrow');
+  const replacement = inbox.find(message => message.kind === 'choice' && !message.response);
+  assert.notEqual(replacement.id, initial.id);
+  assert.deepEqual(replacement.messages, ['Choose again using this prompt.']);
+  assert.deepEqual((await api(`${room}/gm`, { token: gm })).data.answers, []);
+  assert.equal((await answer(initial, 'Morrow')).status, 409);
+  assert.equal((await answer(replacement, 'Evan')).status, 200);
+  await publish(2, 2, 'Choose again using this prompt.');
+  assert.equal((await read()).filter(message => message.kind === 'choice').length, 2);
+  const [answerRecord] = (await api(`${room}/gm`, { token: gm })).data.answers;
+  assert.equal(answerRecord.value, 'Evan');
+  assert.equal(answerRecord.promptVersion, 2);
+});
+
+test('resending the same informational text creates a new private prompt and keeps the first in history', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  await api(`${room}/seat`, { token: gm, body: { id: ada.seat, mode: 'approve' } });
+  const publish = (revision, version) => api(`${room}/publish`, { token: gm, body: { ...publication, revision, delivery: [
+    { name: 'Ada', role: 'Gravekeeper', messages: [], actions: [], runs: [
+      { key: 'gravekeeper-step', version, role: 'Gravekeeper', mode: 'info', text: 'No one was executed today.' },
+    ] },
+  ] } });
+  assert.equal((await publish(0, 1)).status, 200);
+  assert.equal((await publish(1, 2)).status, 200);
+  assert.equal((await publish(2, 2)).status, 200);
+  const info = (await api(`${room}/player`, ada)).data.inbox.filter(message => message.kind === 'info');
+  assert.equal(info.length, 2);
+  assert.equal(info[0].response.kind, 'closed');
+  assert.equal(info[1].response, undefined);
+  assert.deepEqual(info[1].messages, info[0].messages);
 });
 
 test('a manually recorded result is private, idempotent and acknowledged without a phone choice', async t => {

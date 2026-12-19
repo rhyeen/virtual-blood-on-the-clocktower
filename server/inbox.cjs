@@ -25,6 +25,9 @@ function syncInbox(room, seat, entry, previousRole, time) {
   if (role && role !== previousRole) addMessage(room, inbox, { kind: 'role', role, messages: [] }, time);
 
   const groups = messageGroups(entry?.actions || []);
+  const runs = entry?.runs ?? [];
+  const choiceRuns = new Map(runs.filter(run => run.mode === 'choice').map(run => [run.role, run]));
+  const matchesRun = (message, run) => message.promptKey === run?.key && message.promptVersion === run?.version;
   const delivered = new Set(inbox.filter(message => message.turn === room.turn && message.kind !== 'note').flatMap(message => message.messages));
   const messages = [...new Set(entry?.messages)].filter(message => !delivered.has(message));
   const answers = new Map(roomAnswers(room).filter(answer => answer.seatId === seat.id && answer.turn === room.turn)
@@ -36,10 +39,12 @@ function syncInbox(room, seat, entry, previousRole, time) {
     if (message.kind === 'result' && invalidated.has(message.id)) {
       inbox[index] = { ...message, response: { kind: 'closed', at: time } };
     }
+    if (message.kind === 'info' && message.promptKey && message.turn === room.turn &&
+      !runs.some(run => matchesRun(message, run))) inbox[index] = { ...message, response: { kind: 'closed', at: time } };
     if (message.kind !== 'choice') continue;
     const group = message.actions[0].group;
     const current = message.turn === room.turn && groups.get(group);
-    if (current && !invalidated.has(message.id) && sameActions(current, message.actions)) {
+    if (current && !invalidated.has(message.id) && matchesRun(message, choiceRuns.get(group)) && sameActions(current, message.actions)) {
       inbox[index] = { ...message, actions: current };
       groups.delete(group);
     } else {
@@ -47,14 +52,21 @@ function syncInbox(room, seat, entry, previousRole, time) {
     }
   }
   for (const actions of groups.values()) {
+    const run = choiceRuns.get(actions[0].group);
     const answered = actions.every(action => answers.has(action.id));
     if (answered && inbox.some(message => message.kind === 'choice' && message.turn === room.turn &&
-      message.response?.kind === 'answered' && sameActions(message.actions, actions))) continue;
+      message.response?.kind === 'answered' && matchesRun(message, run) && sameActions(message.actions, actions))) continue;
     const response = answered ? { response: { kind: 'answered', at: null, values: answerLabels(actions, answers) } } : {};
     const previous = inbox.findLast(message => message.kind === 'choice' && message.turn === room.turn &&
       message.actions[0].group === actions[0].group);
     const instructions = previous ? entry.messages.filter(text => previous.messages.includes(text)) : [];
-    addMessage(room, inbox, { kind: 'choice', messages: [...new Set([...instructions, ...messages.splice(0)])], actions, ...response }, time);
+    const contents = run ? (run.text ? [run.text] : []) : [...new Set([...instructions, ...messages.splice(0)])];
+    addMessage(room, inbox, { kind: 'choice', messages: contents, actions, ...response,
+      ...(run && { promptKey: run.key, promptVersion: run.version }) }, time);
+  }
+  for (const run of runs) {
+    if (run.mode !== 'info' || !run.text || inbox.some(message => message.kind === 'info' && message.turn === room.turn && matchesRun(message, run))) continue;
+    addMessage(room, inbox, { kind: 'info', messages: [run.text], promptKey: run.key, promptVersion: run.version }, time);
   }
   if (messages.length) addMessage(room, inbox, { kind: 'info', messages }, time);
   return { ...seat, inbox };

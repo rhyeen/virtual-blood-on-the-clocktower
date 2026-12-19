@@ -335,8 +335,25 @@ select { max-width: 100%; }
 .phase-broadcast { padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
 .phase-broadcast strong { color: var(--gold); }
 .phase-broadcast p, .room-hint { color: var(--muted); font-size: 12px; }
-.prompt-queue { margin-bottom: 14px; }
-.prompt-queue .panel-heading { flex-wrap: wrap; }
+.phase-workspace { grid-template-columns: minmax(0, 1fr) minmax(300px, 375px); }
+.phase-workspace .night-layout .workspace-grid { grid-template-columns: minmax(0, 1fr); }
+.phase-workspace .night-layout .workspace-side { grid-row: 1; position: static; max-height: none; overflow: visible; }
+.phase-queue { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+.phase-queue[hidden] { display: none; }
+.queue-list { display: grid; gap: 7px; padding: 0 12px 12px; }
+.queue-card { border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
+.queue-card-heading { display: flex; align-items: center; gap: 8px; padding: 8px; }
+.queue-card-title { display: grid; flex: 1; min-width: 0; gap: 3px; text-align: left; color: var(--text); background: transparent; border: 0; cursor: pointer; overflow-wrap: anywhere; }
+.queue-card-title small, .queue-hint { font-size: 12px; color: var(--muted); }
+.queue-card-body, .queue-selections { display: grid; gap: 8px; padding: 0 8px 8px; }
+.queue-card-body .prompt-back { margin: 0; }
+.queue-card-body label { display: grid; gap: 4px; font-size: 12px; }
+.queue-card-body textarea, .queue-card-body select { width: 100%; min-width: 0; }
+.queue-stop { margin: 0 0 6px; padding: 6px 8px; border: 1px solid var(--rose); border-radius: 6px; color: var(--rose); font-size: 12px; }
+@media (max-width: 900px) {
+  .phase-workspace { grid-template-columns: minmax(0, 1fr); }
+  .phase-queue { grid-row: 1; position: static; max-height: none; overflow: visible; }
+}
 .queue-actions a { text-decoration: none; }
 .prompt-card[id], .ravenkeeper-note[id], #prompt-queue { scroll-margin-block-start: 12px; }
 .prompt-card:target, .ravenkeeper-note:target { outline: 2px solid var(--active-border); }

@@ -14,7 +14,7 @@ type CharUndef = Character | undefined;
 const NULL = '_NULL';
 const SKIP = '~~~Skip~~~';
 const nightOrder = ['Evil Twin', 'Poisoner', 'Assassin', 'Bard', 'Spy', 'Gravekeeper', 'Fortune Teller',
-  'Hero', 'Cleric', 'Mad Magician', 'Grim Reaper', 'Vampire', 'Dreamer', 'Bedmaker', 'Ravenkeeper'];
+  'Hero', 'Cleric', 'Mad Magician', 'Grim Reaper', 'Vampire', 'Dreamer', 'Ravenkeeper', 'Bedmaker'];
 
 interface Props {
   characters: Character[];
@@ -563,7 +563,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     })}
     {ravenkeeperDied && ravenkeeper && <div className="ravenkeeper-note" id={promptAnchor(promptKey(ravenkeeper))} tabIndex={-1}><h3>Ravenkeeper died!</h3>
       {displayPlayerPrompt(ravenkeeperMessage, ravenkeeper.player, ravenkeeperDelivery, holdResults(ravenkeeper))}
-      {props.delivery && <a className="prompt-back" href="#prompt-queue">Back to prompt order</a>}
+      {props.delivery && <a className="prompt-back" href="#prompt-queue">Back to player prompts</a>}
     </div>}
   </div>;
 

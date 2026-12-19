@@ -3,10 +3,17 @@ import { useState } from 'react';
 import { Game } from '../components/Game';
 import { PlayerScreen, TraitPanel } from '../components/PlayerScreen';
 import { Character, Trait } from '../entities/characters';
-import { Answer, GmRoom, Seat, storyteller } from './api';
+import { GmRoom, Seat, storyteller } from './api';
 import * as api from './api';
 import { RoomApp } from './RoomApp';
 import * as roomSync from './useRoom';
+
+function openPrompt(title: string) {
+  const card = within(screen.getByRole('article', { name: title, exact: true }));
+  const header = card.getByRole('button', { name: new RegExp(`^${title}`) });
+  if (header.getAttribute('aria-expanded') === 'false') fireEvent.click(header);
+  return card;
+}
 
 function Roster({ seats }: { seats: Seat[] }) {
   const [characters, setCharacters] = useState(() => [new Character('Oracle', true, 'townsfolk'), new Character('Spy', true, 'minion')]);
@@ -81,12 +88,12 @@ test('two players receive their assigned roles in the lobby and can open without
     expect(begin).toBeEnabled();
     fireEvent.click(begin);
     expect(screen.getByText('Live phase · Opening')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Send next prompt' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Skip blocked prompt' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Send next prompt' }));
+    expect(openPrompt('Jordan Reyes · Investigator').getByRole('button', { name: 'Send to phone' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Done for Jordan Reyes · Investigator' }));
+    fireEvent.click(openPrompt('Casey Ly · Oracle').getByRole('button', { name: 'Send to phone' }));
     expect(sync.mock.calls.at(-1)?.[2]).toMatchObject({ phase: 'opening', delivery: [
       { name: 'Jordan Reyes', role: 'Investigator', messages: [] },
-      { name: 'Casey Ly', role: 'Oracle', messages: [expect.stringContaining('You are the Oracle')] },
+      { name: 'Casey Ly', role: 'Oracle', runs: [expect.objectContaining({ text: expect.stringContaining('You are the Oracle') })] },
     ] });
   } finally {
     sync.mockRestore();
@@ -114,28 +121,25 @@ test('Start sends the selected unused roles privately at the Villain’s opening
     ] });
 
     fireEvent.click(screen.getByRole('button', { name: 'Begin opening' }));
-    const next = screen.getByRole('button', { name: 'Send next prompt' });
-    fireEvent.click(next);
+    fireEvent.click(openPrompt('Casey Ly · Spy').getByRole('button', { name: 'Send to phone' }));
     const firstDelivery = sync.mock.calls.at(-1)?.[2]?.delivery ?? [];
-    expect(firstDelivery.find(entry => entry.name === 'Casey Ly')?.messages).toEqual(expect.arrayContaining([expect.stringContaining('You are a Minion')]));
+    expect(firstDelivery.find(entry => entry.name === 'Casey Ly')?.runs).toEqual([expect.objectContaining({ text: expect.stringContaining('You are a Minion') })]);
     expect(firstDelivery.find(entry => entry.name === 'Jordan Reyes')?.messages).toEqual([]);
-    expect(next).toBeDisabled();
+    openPrompt('Jordan Reyes · Mad Magician');
+    const villain = within(screen.getByRole('article', { name: 'Jordan Reyes · Mad Magician' }));
+    expect(villain.getByRole('button', { name: 'Send to phone' })).toBeDisabled();
     expect(screen.getByText('Choose three bluff roles for Jordan Reyes in the Villain’s action card.')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Skip blocked prompt' })).not.toBeInTheDocument();
     const openingPicker = within(screen.getByRole('region', { name: 'Villain bluffs' }));
     fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Gravekeeper' }));
     fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Oracle' }));
-    expect(next).toBeDisabled();
+    expect(villain.getByRole('button', { name: 'Send to phone' })).toBeDisabled();
     fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Bedmaker' }));
     expect(openingPicker.getByRole('checkbox', { name: 'Grandparent' })).toBeDisabled();
-    expect(next).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Jordan Reyes' }));
+    fireEvent.click(villain.getByRole('button', { name: 'Send to phone' }));
     const delivery = sync.mock.calls.at(-1)?.[2]?.delivery ?? [];
-    expect(delivery.find(entry => entry.name === 'Jordan Reyes')?.messages).toEqual(expect.arrayContaining([
-      expect.stringContaining('Gravekeeper, Bedmaker, Oracle'),
-    ]));
+    expect(delivery.find(entry => entry.name === 'Jordan Reyes')?.runs).toEqual([expect.objectContaining({ text: expect.stringContaining('Gravekeeper, Bedmaker, Oracle') })]);
     expect(sync.mock.calls.at(-1)?.[2]?.snapshot).toContain('"roles":["Gravekeeper","Bedmaker","Oracle"]');
-    expect(delivery.find(entry => entry.name === 'Casey Ly')?.messages.join(' ')).not.toMatch(/bluffs|Gravekeeper|Bedmaker|Oracle/);
+    expect(delivery.find(entry => entry.name === 'Casey Ly')?.runs?.[0].text).not.toMatch(/bluffs|Gravekeeper|Bedmaker|Oracle/);
   } finally {
     sync.mockRestore();
   }
@@ -176,53 +180,30 @@ test('Player Reference preselects a private message recipient and removal requir
   }
 });
 
-test('Night holds later prompts until the current phone reply and GM choice are both recorded', () => {
+test('shows an overridable STOP while a preceding action is incomplete', () => {
   const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
-  const initial: GmRoom = {
+  const room: GmRoom = {
     phase: 'lobby', turn: 0, revision: 0, snapshot: null, answers: [], networkAddresses: [], directMessages: [], players: [], gameMaster: storyteller,
     seats: ['Pat Kim', 'Avery Lee', 'Jordan Reyes', 'Casey Ly'].map((name, index) => ({ id: String(index), name, approved: true })),
   };
-  const credentials = { id: 'night-queue-test', token: 'gm' };
-  const gameWith = (answers: Answer[] = []) => <Game online={{ credentials, initial, room: { ...initial, answers } }} />;
   try {
-    const { rerender } = render(gameWith());
+    render(<Game online={{ credentials: { id: 'night-queue-test', token: 'gm' }, initial: room, room }} />);
     for (const [role, player] of [['Poisoner', 'Pat Kim'], ['Bard', 'Avery Lee'], ['Fortune Teller', 'Jordan Reyes'], ['Oracle', 'Casey Ly']]) {
       fireEvent.change(screen.getByRole('combobox', { name: `${role} player` }), { target: { value: player } });
     }
     fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
-    const next = screen.getByRole('button', { name: 'Send next prompt' });
-    expect(screen.getByText('Next: Pat Kim · Poisoner')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Send to phone for Avery Lee' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Pat Kim' }));
-    const actionIds = () => sync.mock.calls.at(-1)?.[2]?.delivery.flatMap(entry => entry.actions.map(action => action.id));
-    expect(actionIds()).toEqual(['poisoner']);
-    expect(next).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Send to phone for Avery Lee' })).not.toBeInTheDocument();
+    fireEvent.click(openPrompt('Pat Kim · Poisoner').getByRole('button', { name: 'Send to phone' }));
+    expect(screen.getByText(/Finish Poisoner before Bard/)).toBeVisible();
+
+    const poisonerDone = screen.getByRole('checkbox', { name: 'Done for Pat Kim · Poisoner' });
+    fireEvent.click(poisonerDone);
+    expect(screen.queryByText(/Finish Poisoner before Bard/)).not.toBeInTheDocument();
+    fireEvent.click(poisonerDone);
+    expect(screen.getByText(/Finish Poisoner before Bard/)).toBeVisible();
+    fireEvent.click(openPrompt('Avery Lee · Bard').getByRole('button', { name: 'Send anyway' }));
+    expect(sync.mock.calls.at(-1)?.[2]?.delivery.flatMap(entry => entry.actions.map(action => action.id))).toEqual(['poisoner', 'bard-0', 'bard-1']);
     expect(screen.getByRole('button', { name: 'Finish night' })).toBeDisabled();
-
-    const poisonerReply = { turn: 1, name: 'Pat Kim', action: 'poisoner', value: 'Casey Ly' };
-    rerender(gameWith([poisonerReply]));
-    expect(screen.getByText('Next: Avery Lee · Bard')).toBeVisible();
-    fireEvent.click(next);
-    expect(actionIds()).toEqual(['bard-0', 'bard-1']);
-    const bardReplies = [
-      { turn: 1, name: 'Avery Lee', action: 'bard-0', value: 'Jordan Reyes' },
-      { turn: 1, name: 'Avery Lee', action: 'bard-1', value: 'Casey Ly' },
-    ];
-    rerender(gameWith([poisonerReply, ...bardReplies]));
-    expect(screen.getByText(/Choose who is drunk from the Bard/)).toBeVisible();
-    expect(next).toBeDisabled();
-
-    fireEvent.change(screen.getByRole('combobox', { name: 'Bard drunk player' }), { target: { value: 'Avery Lee' } });
-    expect(screen.getByText('Next: Jordan Reyes · Fortune Teller')).toBeVisible();
-    fireEvent.click(next);
-    expect(actionIds()).toEqual(['fortune-0', 'fortune-1']);
-    expect(JSON.parse(sync.mock.calls.at(-1)?.[2]?.snapshot ?? '{}').promptProgress).toMatchObject({
-      turn: 1, current: JSON.stringify(['Fortune Teller', 'Jordan Reyes']), sent: [
-        JSON.stringify(['Poisoner', 'Pat Kim']), JSON.stringify(['Bard', 'Avery Lee']), JSON.stringify(['Fortune Teller', 'Jordan Reyes']),
-      ],
-    });
   } finally {
     sync.mockRestore();
   }
@@ -231,7 +212,7 @@ test('Night holds later prompts until the current phone reply and GM choice are 
 test.each([
   ['Start', 'Begin opening', 'opening', 'Gossipmonger', 'gossipmonger', '2 players'],
   ['Night', 'Begin night', 'night', 'Bedmaker', 'bedmaker', '2 players'],
-] as const)('%s sends instructions and choices together from the %s action', (screenName, begin, phase, role, action, instruction) => {
+] as const)('%s sends editable instructions and choices together from the %s action', (screenName, begin, phase, role, action, instruction) => {
   const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
   const request = jest.spyOn(api, 'roomRequest');
   const room: GmRoom = {
@@ -247,16 +228,19 @@ test.each([
     fireEvent.click(screen.getByRole('button', { name: begin }));
     const published = () => sync.mock.calls.at(-1)?.[2];
     expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')).toMatchObject({ messages: [], actions: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Jordan Reyes' }));
+    const card = openPrompt(`Jordan Reyes · ${role}`);
+    expect(card.getByRole('textbox', { name: 'Prompt to send' })).toHaveDisplayValue(new RegExp(instruction));
+    fireEvent.change(card.getByRole('textbox', { name: 'Prompt to send' }), { target: { value: 'Choose two players privately.' } });
+    fireEvent.click(card.getByRole('button', { name: 'Send to phone' }));
     const delivery = published()?.delivery.find(entry => entry.name === 'Jordan Reyes');
     expect(published()?.phase).toBe(phase);
-    expect(delivery?.messages).toEqual([expect.stringContaining(instruction)]);
+    expect(delivery?.runs).toEqual([expect.objectContaining({ version: 1, text: 'Choose two players privately.' })]);
     expect(delivery?.actions.map(item => item.id)).toEqual([`${action}-0`, `${action}-1`]);
     expect(delivery?.actions.every(item => item.expectsResult)).toBe(true);
-    expect(screen.getByRole('button', { name: 'Sent to phone for Jordan Reyes' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Record reply here' }));
+    fireEvent.click(card.getByRole('button', { name: 'Record reply here' }));
     expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')?.actions).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Jordan Reyes' }));
+    fireEvent.click(card.getByRole('button', { name: 'Send to phone' }));
+    expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')?.runs).toEqual([expect.objectContaining({ version: 3 })]);
     expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')?.actions).toEqual(delivery?.actions);
     expect(request).not.toHaveBeenCalled();
   } finally {
@@ -265,7 +249,7 @@ test.each([
   }
 });
 
-test('removing a past target reopens the earlier action, then the next action and its manual result', async () => {
+test('removing a past target reopens that action while a later prompt remains editable', async () => {
   const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
   const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
   const originalShow = HTMLDialogElement.prototype.showModal;
@@ -283,15 +267,15 @@ test('removing a past target reopens the earlier action, then the next action an
       fireEvent.change(screen.getByRole('combobox', { name: `${role} player` }), { target: { value: player } });
     }
     const night = () => fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
-    const send = (player: string) => fireEvent.click(screen.getByRole('button', { name: `Send to phone for ${player}` }));
-    const actions = () => sync.mock.calls.at(-1)?.[2]?.delivery.flatMap(entry => entry.actions.map(action => action.id));
+    const actions = () => sync.mock.calls.at(-1)?.[2]?.delivery.flatMap(entry => entry.actions.map(action => action.id)).sort();
     night();
     fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
-    send('Pat Kim');
-    const poisoner = { turn: 1, name: 'Pat Kim', action: 'poisoner', value: 'Casey Ly' };
-    rerender(gameWith({ ...initial, answers: [poisoner] }));
-    send('Avery Lee');
-    expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1']);
+    fireEvent.click(openPrompt('Pat Kim · Poisoner').getByRole('button', { name: 'Send to phone' }));
+    const poisoner = { turn: 1, name: 'Pat Kim', role: 'Poisoner', action: 'poisoner', value: 'Casey Ly', promptVersion: 1 };
+    const receipt = { promptKey: JSON.stringify(['Poisoner', 'Pat Kim']), promptVersion: 1, name: 'Pat Kim', messages: [], status: 'answered' as const };
+    rerender(gameWith({ ...initial, turn: 1, answers: [poisoner], promptReceipts: [receipt] }));
+    fireEvent.click(openPrompt('Avery Lee · Bedmaker').getByRole('button', { name: 'Send to phone' }));
+    expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1', 'poisoner']);
     fireEvent.click(screen.getByRole('button', { name: 'Players', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Player Reference', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove Casey Ly', exact: true }));
@@ -299,13 +283,14 @@ test('removing a past target reopens the earlier action, then the next action an
     const remaining = { ...initial, seats: initial.seats.filter(seat => seat.name !== 'Casey Ly') };
     rerender(gameWith(remaining));
     night();
-    expect(actions()).toEqual(['poisoner']);
-    expect(screen.getByText('Waiting for Pat Kim to reply on their phone.')).toBeVisible();
-    rerender(gameWith({ ...remaining, answers: [{ ...poisoner, value: 'Jordan Reyes' }] }));
-    expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1']);
-    fireEvent.click(screen.getByRole('button', { name: 'Record reply here' }));
-    fireEvent.change(screen.getByRole('combobox', { name: 'Bedmaker first player' }), { target: { value: 'Jordan Reyes' } });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Bedmaker second player' }), { target: { value: 'Pat Kim' } });
+    expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1', 'poisoner']);
+    expect(screen.getByRole('checkbox', { name: 'Done for Pat Kim · Poisoner' })).not.toBeChecked();
+    rerender(gameWith({ ...remaining, turn: 1, answers: [{ ...poisoner, value: 'Jordan Reyes' }], promptReceipts: [receipt] }));
+    openPrompt('Avery Lee · Bedmaker');
+    const bedmaker = within(screen.getByRole('article', { name: 'Avery Lee · Bedmaker' }));
+    fireEvent.click(bedmaker.getByRole('button', { name: 'Record reply here' }));
+    fireEvent.change(bedmaker.getByRole('combobox', { name: 'Bedmaker first player' }), { target: { value: 'Jordan Reyes' } });
+    fireEvent.change(bedmaker.getByRole('combobox', { name: 'Bedmaker second player' }), { target: { value: 'Pat Kim' } });
     expect(screen.getByRole('button', { name: 'Finish night' })).toBeDisabled();
     const result = within(screen.getByRole('form', { name: 'Result for Avery Lee' }));
     fireEvent.change(result.getByRole('combobox'), { target: { value: '2' } });
@@ -314,7 +299,7 @@ test('removing a past target reopens the earlier action, then the next action an
       id: '1', turn: 1, role: 'Bedmaker', manual: true, targets: ['Jordan Reyes', 'Pat Kim'], message: '2 players used their ability tonight.',
     }));
     expect(await result.findByText(/Sent to Avery Lee/)).toBeVisible();
-    rerender(gameWith({ ...remaining, turn: 1, answers: [{ ...poisoner, value: 'Jordan Reyes' }],
+    rerender(gameWith({ ...remaining, turn: 1, answers: [{ ...poisoner, value: 'Jordan Reyes' }], promptReceipts: [receipt],
       manualResults: [{ seatId: '1', role: 'Bedmaker', targets: ['Jordan Reyes', 'Pat Kim'], result: '2 players used their ability tonight.', acknowledged: true }] }));
     expect(result.getByText(/Acknowledged by Avery Lee/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Finish night' })).toBeEnabled();
@@ -322,6 +307,47 @@ test('removing a past target reopens the earlier action, then the next action an
     HTMLDialogElement.prototype.showModal = originalShow;
     HTMLDialogElement.prototype.close = originalClose;
     request.mockRestore();
+    sync.mockRestore();
+  }
+});
+
+test('resending a mistaken Villain choice undoes the confirmed death and accepts the new reply', () => {
+  const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
+  const initial: GmRoom = {
+    phase: 'lobby', turn: 0, revision: 0, snapshot: null, answers: [], networkAddresses: [], directMessages: [], players: [], gameMaster: storyteller,
+    seats: ['Jordan Reyes', 'Casey Ly'].map((name, index) => ({ id: String(index), name, approved: true })),
+  };
+  const key = JSON.stringify(['Mad Magician', 'Jordan Reyes']);
+  const answer = (version: number, value: string) => ({ ...initial, turn: 1, answers: [
+    { turn: 1, name: 'Jordan Reyes', action: 'magician', role: 'Mad Magician', promptVersion: version, value },
+  ], promptReceipts: [{ name: 'Jordan Reyes', promptKey: key, promptVersion: version, messages: [], status: 'answered' as const }] });
+  const gameWith = (room: GmRoom) => <Game online={{ credentials: { id: 'undo-villain-test', token: 'gm' }, initial, room }} />;
+  try {
+    const { rerender } = render(gameWith(initial));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Mad Magician player' }), { target: { value: 'Jordan Reyes' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: 'Casey Ly' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
+    const card = openPrompt('Jordan Reyes · Mad Magician');
+    fireEvent.click(card.getByRole('button', { name: 'Send to phone' }));
+    rerender(gameWith(answer(1, 'Jordan Reyes')));
+    expect(card.getByRole('checkbox')).toBeChecked();
+    fireEvent.click(within(screen.getByRole('region', { name: 'Resulting Deaths' })).getByRole('checkbox', { name: 'Killed' }));
+    const roster = () => sync.mock.calls.at(-1)?.[2]?.roster;
+    expect(roster()?.find(player => player.name === 'Jordan Reyes')?.killed).toBe(true);
+    fireEvent.click(card.getByRole('checkbox'));
+    expect(card.getByRole('checkbox')).not.toBeChecked();
+    fireEvent.click(card.getByRole('button', { name: 'Resend to phone' }));
+    expect(roster()?.find(player => player.name === 'Jordan Reyes')?.killed).toBe(false);
+    expect(card.getByRole('combobox', { name: 'Mad Magician target' })).toHaveValue('');
+    rerender(gameWith(answer(2, 'Casey Ly')));
+    expect(card.getByRole('checkbox')).toBeChecked();
+    const result = within(screen.getByRole('region', { name: 'Resulting Deaths' }));
+    expect(result.getByText('Casey Ly')).toBeVisible();
+    fireEvent.click(card.getByRole('button', { name: 'Edit reply' }));
+    fireEvent.change(card.getByRole('combobox', { name: 'Mad Magician target' }), { target: { value: 'Jordan Reyes' } });
+    expect(result.getByText('Jordan Reyes')).toBeVisible();
+  } finally {
     sync.mockRestore();
   }
 });

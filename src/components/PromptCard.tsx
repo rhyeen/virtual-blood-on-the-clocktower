@@ -20,7 +20,7 @@ export function PromptCard({ recipient, impairment, controls, children, anchor, 
       </header>
       <div className="prompt-message">{children}</div>
       {controls && <div className="prompt-controls">{controls}</div>}
-      {returnToQueue && <a className="prompt-back" href="#prompt-queue">Back to prompt order</a>}
+      {returnToQueue && <a className="prompt-back" href="#prompt-queue">Back to player prompts</a>}
     </article>
   );
 }

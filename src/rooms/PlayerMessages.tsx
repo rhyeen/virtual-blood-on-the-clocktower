@@ -36,8 +36,10 @@ function MessageText({ message, interactive = true, alignment }: { message: Play
 export function openingInstructions(inbox: PlayerMessage[]) {
   // A role notification starts a new assignment. Earlier instructions stay in Message History.
   const assignmentStart = inbox.map(message => message.kind).lastIndexOf('role');
-  return Array.from(new Set(inbox.slice(assignmentStart + 1).filter(message => message.phase === 'opening' &&
-    message.response?.kind !== 'closed').flatMap(message => message.messages)));
+  const opening = inbox.slice(assignmentStart + 1).filter(message => message.phase === 'opening');
+  const latest = new Map(opening.flatMap(message => message.promptKey ? [[message.promptKey, message.id] as const] : []));
+  return Array.from(new Set(opening.filter(message => message.response?.kind !== 'closed' &&
+    (!message.promptKey || latest.get(message.promptKey) === message.id)).flatMap(message => message.messages)));
 }
 
 export function savedResponse(message: PlayerMessage): SavedEntry | undefined {
@@ -65,7 +67,7 @@ export function MessagePrompt({ message, room, auth, opening, onResponse, snooze
   const choice = message.kind === 'choice';
   const actions = choice ? message.actions : [];
   const lockedValues = message.response?.kind === 'answered' ? message.response.values : submitted?.values;
-  const draftKey = (action: string) => `choice:${message.turn}:${action}`;
+  const draftKey = (action: string) => `choice:${message.promptKey ? message.id : message.turn}:${action}`;
   const values = Object.fromEntries(actions.map(action => [action.id, entries.draftFor(draftKey(action.id))]));
   const complete = actions.every(action => action.options.some(option => option.value === values[action.id])) &&
     new Set(actions.map(action => values[action.id])).size === actions.length;

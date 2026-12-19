@@ -1,16 +1,18 @@
 import { Children, cloneElement, isValidElement, ReactNode, useEffect } from 'react';
 import { ChoicePhoneDelivery, CopyText, PhoneDelivery } from '../components/CopyText';
 import { Character, Trait } from '../entities/characters';
-import { Action, ChoiceReply } from './api';
+import { Action, ChoiceReply, PromptRun } from './api';
 
-export type DeliveryEntry = { name: string; messages: string[]; actions: Action[] };
+export type DeliveryEntry = { name: string; messages: string[]; actions: Action[]; runs?: PromptRun[] };
 export type ResultDraft = { text: string; count?: number };
 export type PromptStep = {
   id: string; player: string; role: string; entries: DeliveryEntry[];
-  needsReply: boolean; selectedTargets: string[]; blocked?: string; beforeSend?: string; gmWait?: string; result?: ResultDraft; bluffRoles?: string[];
+  needsReply: boolean; selectedTargets: string[]; selections: Record<string, string>; blocked?: string; canSendChoice?: boolean;
+  beforeSend?: string; gmWait?: string; result?: ResultDraft; bluffRoles?: string[];
 };
+export type PromptAttempt = { version: number; manual?: boolean; choice?: boolean; messages: { name: string; text: string }[] };
 export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[];
-  sentBluffs?: { stepId: string; roles: string[] } };
+  sentBluffs?: { stepId: string; roles: string[] }; attempts?: Record<string, PromptAttempt>; done?: Record<string, boolean> };
 export type DeliverPhase = (turn: number, steps: PromptStep[]) => void;
 export type DeliveryProps = {
   turn: number;
@@ -104,7 +106,7 @@ function inspectDelivery(cards: DeliveryCard[]) {
     });
     walk(contents);
   }
-  return { entries: Array.from(entries.values()), choices: Array.from(choices.values()), result: results[results.length - 1] };
+  return { entries: Array.from(entries.values()), choices, result: results[results.length - 1] };
 }
 
 export function phaseDelivery(cards: DeliveryCard[]): DeliveryEntry[] {
@@ -128,10 +130,12 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     return index < 0 ? roleOrder.length : index;
   };
   return Array.from(groups.entries()).flatMap(([id, group]) => {
-    const { entries, choices, result } = inspectDelivery(group);
+    const { entries, choices: inspected, result } = inspectDelivery(group);
     const { player, role } = group[0].recipient;
     if (!player) return [];
-    const needsReply = choices.some(choice => !choice.value || !choice.options.includes(choice.value));
+    const choices = Array.from(inspected.values());
+    const needsReply = choices.some(choice => !choice.value || !choice.options.includes(choice.value)) ||
+      new Set(choices.map(choice => choice.value)).size !== choices.length;
     // Every phone action uses one target, or a pair of distinct targets.
     const canAnswer = choices.every(choice => choice.options.length > 0) &&
       (choices.length < 2 || new Set(choices.flatMap(choice => choice.options)).size >= choices.length);
@@ -140,20 +144,39 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     const blocked = preparation || (!canAnswer ? 'There are too few eligible targets for this action.' : undefined) ||
       (!entries.length && !beforeSend ? 'No private result is ready. Send a private ruling if needed.' : undefined);
     const selectedTargets = needsReply ? [] : choices.flatMap(choice => choice.value ?? []);
-    return [{ id, player, role, entries, needsReply, selectedTargets, blocked, beforeSend, gmWait: group.find(card => card.gmWait)?.gmWait, result,
+    const selections = Object.fromEntries(Array.from(inspected, ([id, choice]) => [id, choice.value ?? '']));
+    return [{ id, player, role, entries, needsReply, selectedTargets, selections, blocked, canSendChoice: choices.length > 0 && canAnswer && !preparation,
+      beforeSend, gmWait: group.find(card => card.gmWait)?.gmWait, result,
       bluffRoles: group.find(card => card.bluffRoles)?.bluffRoles }];
   }).sort((first, second) => order(first.role) - order(second.role));
 }
 
 export function releasedDelivery(steps: PromptStep[], progress?: PromptProgress): DeliveryEntry[] {
   const entries = new Map<string, DeliveryEntry>();
+  const forPlayer = (name: string) => {
+    const entry = entries.get(name) ?? { name, messages: [], actions: [] };
+    entries.set(name, entry);
+    return entry;
+  };
   for (const step of steps) {
+    const attempt = progress?.attempts?.[step.id];
+    if (attempt) {
+      const actions = step.entries.find(entry => entry.name === step.player)?.actions ?? [];
+      const messages = new Map((attempt.manual ? [] : attempt.messages).map(({ name, text }) => [name, text]));
+      if (!messages.has(step.player)) messages.set(step.player, '');
+      for (const [name, text] of Array.from(messages)) {
+        const target = forPlayer(name);
+        const mode = name !== step.player ? 'info' : attempt.manual ? 'manual' : attempt.choice ? 'choice' : 'info';
+        (target.runs ??= []).push({ key: step.id, version: attempt.version, role: step.role, mode, ...(text && { text }) });
+        if (mode === 'choice' && step.canSendChoice) target.actions.push(...actions);
+      }
+      continue;
+    }
     if (progress?.skipped.includes(step.id) || (!progress?.legacy && !progress?.sent.includes(step.id))) continue;
     for (const entry of step.entries) {
-      const target = entries.get(entry.name) || { name: entry.name, messages: [], actions: [] };
+      const target = forPlayer(entry.name);
       target.messages.push(...entry.messages);
       if (!step.blocked && (progress?.legacy || (step.id === progress?.current && step.needsReply))) target.actions.push(...entry.actions);
-      entries.set(entry.name, target);
     }
   }
   return Array.from(entries.values());

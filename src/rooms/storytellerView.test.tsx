@@ -109,10 +109,11 @@ test('the GM can replace the computed Bedmaker number and send it as the choice 
   fireEvent.change(screen.getByRole('combobox', { name: 'Gravekeeper player' }), { target: { value: taylor.name } });
   fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Send next prompt' }));
-  const reply = { id: 'bedmaker-choice', name: jordan.name, role: 'Bedmaker', turn: 1, expectsResult: true };
-  const answers = [casey, taylor].map((player, index) => ({ action: `bedmaker-${index}`, name: jordan.name, turn: 1, value: player.name }));
-  rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, choiceReplies: [reply] }));
+  fireEvent.click(within(screen.getByRole('article', { name: 'Jordan Reyes · Bedmaker', exact: true })).getByRole('button', { name: 'Send to phone' }));
+  const reply = { id: 'bedmaker-choice', name: jordan.name, role: 'Bedmaker', turn: 1, expectsResult: true, promptVersion: 1 };
+  const promptReceipts = [{ promptKey: JSON.stringify(['Bedmaker', jordan.name]), promptVersion: 1, name: jordan.name, messages: [], status: 'answered' as const }];
+  const answers = [casey, taylor].map((player, index) => ({ action: `bedmaker-${index}`, name: jordan.name, role: 'Bedmaker', turn: 1, value: player.name, promptVersion: 1 }));
+  rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, promptReceipts, choiceReplies: [reply] }));
   const result = within(screen.getByRole('form', { name: 'Result for Jordan Reyes' }));
   const count = result.getByRole('combobox', { name: 'Number of players who used their ability' });
   expect(count).toHaveValue('0');
@@ -124,7 +125,7 @@ test('the GM can replace the computed Bedmaker number and send it as the choice 
   expect(request).toHaveBeenCalledWith(`/${credentials.id}/result`, credentials.token, {
     id: reply.id, turn: 1, message: output,
   });
-  rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, choiceReplies: [{ ...reply, result: output }] }));
+  rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, promptReceipts, choiceReplies: [{ ...reply, result: output }] }));
   expect(screen.getByRole('button', { name: 'Finish night' })).toBeEnabled();
 });
 

@@ -11,11 +11,13 @@ export type DirectMessage = {
   seenAt?: string; response?: { at: string }; replyTo?: string;
 };
 export type Action = { id: string; label: string; group: string; options: { value: string; label: string }[]; expectsResult?: boolean };
-export type ChoiceReply = { id: string; name: string; role: string; turn: number; expectsResult: boolean; result?: string; acknowledged?: boolean };
+export type ChoiceReply = { id: string; name: string; role: string; turn: number; expectsResult: boolean; result?: string; acknowledged?: boolean; promptVersion?: number };
 export type ManualResult = { seatId: string; role: string; targets: string[]; result: string; acknowledged?: boolean };
-export type PromptReceipt = { name: string; messages: string[]; role?: string; status?: MessageResponse['kind'] };
-export type Answer = { turn: number; name: string; action: string; value: string; instanceId?: string; playerId?: string; role?: string; assignmentVersion?: number };
-export type PrivateDelivery = { name: string; role: string; messages: string[]; actions: Action[] };
+export type PromptReceipt = { name: string; messages: string[]; role?: string; promptKey?: string; promptVersion?: number; status?: MessageResponse['kind'] };
+export type Answer = { turn: number; name: string; action: string; value: string; instanceId?: string; playerId?: string; role?: string; assignmentVersion?: number;
+  promptVersion?: number };
+export type PromptRun = { key: string; version: number; role: string; mode: 'choice' | 'info' | 'manual'; text?: string };
+export type PrivateDelivery = { name: string; role: string; messages: string[]; actions: Action[]; runs?: PromptRun[] };
 export type RecordedAction = { name: string; role: string; selections: { action: string; value: string }[] };
 export type Publication = GamePhase & { snapshot: string; roster: (PublicPlayer & { assignmentVersion?: number })[];
   delivery: PrivateDelivery[]; removeSeat?: string; manualActions?: RecordedAction[] };
@@ -25,7 +27,7 @@ export type MessageResponse = {
   kind: 'acknowledged' | 'closed' | 'archived'; at: string | null;
 } | { kind: 'answered'; at: string | null; values: { label: string; value: string }[] };
 export type PlayerMessage = {
-  id: string; phase: Phase | null; turn: number; sentAt: string | null; messages: string[]; response?: MessageResponse;
+  id: string; phase: Phase | null; turn: number; sentAt: string | null; messages: string[]; response?: MessageResponse; promptKey?: string;
 } & ({ kind: 'info' | 'note' } | { kind: 'role'; role: string } | { kind: 'trait'; traits: string[] } |
   { kind: 'choice'; actions: Action[] } | { kind: 'result'; role: string; replyTo?: string } | { kind: 'bluffs'; roles: string[] });
 export type PlayerRoom = Town & {

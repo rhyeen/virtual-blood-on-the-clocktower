@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const key = name => name.trim().toLowerCase();
 const playerByName = (room, name) => room.roster.find(player => key(player.name) === key(name));
 const assignment = (room, seat) => room.delivery.find(entry => key(entry.name) === key(seat.name));
+const actionRun = (entry, group) => entry?.runs?.find(run => run.role === group && run.mode !== 'info');
 
 function selectionsFor(room, selections) {
   return selections.map(({ action, value }) => ({ action, value, targetId: playerByName(room, value)?.id }));
@@ -41,6 +42,7 @@ function roomAnswers(room) {
     return record.selections.map(({ action, value, targetId }) => ({
       seatId: seat.id, name: seat.name, action, value: room.roster.find(player => targetId && player.id === targetId)?.name ?? value,
       turn: record.turn, instanceId: record.id, playerId: record.playerId, role: record.role, assignmentVersion: record.assignmentVersion,
+      promptVersion: record.promptVersion,
     }));
   });
 }
@@ -50,12 +52,16 @@ function updateActionRecords(previous, next) {
     if (!active(next, record)) return record;
     const seat = next.seats.find(seat => seat.id === record.seatId);
     const owner = seat && playerByName(next, seat.name);
-    const role = seat && assignment(next, seat)?.role;
+    const nextEntry = seat && assignment(next, seat);
+    const role = nextEntry?.role;
+    const beforeRun = seat && actionRun(assignment(previous, seat), record.group);
+    const afterRun = actionRun(nextEntry, record.group);
+    const replaced = beforeRun?.version !== afterRun?.version || beforeRun?.key !== afterRun?.key || beforeRun?.mode !== afterRun?.mode;
     const missingTarget = record.selections?.some(target => target.targetId
       ? !next.roster.some(player => player.id === target.targetId) : !playerByName(next, target.value));
     if (!seat || !owner || (owner.id && owner.id !== record.playerId && record.playerId !== seat.id) ||
       (record.assignmentVersion !== undefined && owner.assignmentVersion !== record.assignmentVersion) ||
-      (role ? role !== record.role : !!owner.id) || missingTarget) return { ...record, status: 'invalidated' };
+      (role ? role !== record.role : !!owner.id) || missingTarget || replaced) return { ...record, status: 'invalidated' };
     return owner.id && (record.playerId !== owner.id || record.assignmentVersion === undefined)
       ? { ...record, playerId: owner.id, assignmentVersion: owner.assignmentVersion } : record;
   });
@@ -70,7 +76,7 @@ function syncOpenActions(room) {
       if (index === -1 && !message.response) {
         const group = message.actions[0].group;
         records.push({ ...createAction(room, seat, assignment(room, seat)?.role ?? group, group, 'phone', message.id),
-          actionIds: message.actions.map(action => action.id) });
+          actionIds: message.actions.map(action => action.id), promptVersion: message.promptVersion });
       } else if (index !== -1 && records[index].status === 'open' && message.response?.kind === 'closed') {
         records[index] = { ...records[index], status: 'closed' };
       }
@@ -98,7 +104,7 @@ function recordAction(room, seat, { source, role, group, selections, messageId, 
 }
 
 function acknowledgeAction(room, messageId, time) {
-  return actionRecords(room).map(record => record.result?.messageId === messageId
+  return actionRecords(room).map(record => active(room, record) && record.result?.messageId === messageId
     ? { ...record, status: 'acknowledged', result: { ...record.result, acknowledgedAt: time } } : record);
 }
 
