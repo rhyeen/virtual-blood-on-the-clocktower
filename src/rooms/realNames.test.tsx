@@ -131,7 +131,7 @@ test('Start sends the selected unused roles privately at the Villain’s opening
   }
 });
 
-test('Game room names preselect a private message recipient and removal requires confirmation', () => {
+test('Player Reference preselects a private message recipient and removal requires confirmation', () => {
   const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
   const room: GmRoom = {
     phase: 'lobby', turn: 0, revision: 0, snapshot: null, answers: [], networkAddresses: [], directMessages: [],
@@ -144,7 +144,8 @@ test('Game room names preselect a private message recipient and removal requires
   try {
     render(<Game online={{ credentials: { id: 'room-controls-00', token: 'gm' }, initial: room, room }} />);
     fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: 'Jordan Reyes' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Jordan Reyes', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Player Reference', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Message Jordan Reyes', exact: true }));
     const messages = within(screen.getByRole('dialog', { name: 'Private messages' }));
     expect(messages.getByLabelText('Recipient')).toHaveValue('player-seat');
     fireEvent.click(messages.getByRole('button', { name: 'Close' }));
@@ -154,7 +155,7 @@ test('Game room names preselect a private message recipient and removal requires
     expect(confirmation.getByText('Are you sure you want to remove this person? They will be permanently removed from the game.')).toBeVisible();
     fireEvent.click(confirmation.getByRole('button', { name: 'Cancel' }));
     expect(sync.mock.calls.at(-1)?.[2]?.removeSeat).toBeUndefined();
-    expect(screen.getByRole('combobox', { name: 'Oracle player' })).toHaveValue('Jordan Reyes');
+    expect(screen.getByRole('combobox', { name: 'Jordan Reyes role' })).toHaveDisplayValue('Oracle');
     fireEvent.click(screen.getByRole('button', { name: 'Remove Jordan Reyes' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove player' }));
     expect(sync.mock.calls.at(-1)?.[2]).toMatchObject({ removeSeat: 'player-seat', roster: [], delivery: [] });

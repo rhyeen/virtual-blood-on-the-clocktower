@@ -10,17 +10,19 @@ export type DirectMessage = {
   id: string; from: Contact; to: Contact; body: string; sentAt: string; mode: MessageMode;
   seenAt?: string; response?: { at: string }; replyTo?: string;
 };
-export type Action = { id: string; label: string; group: string; options: { value: string; label: string }[] };
+export type Action = { id: string; label: string; group: string; options: { value: string; label: string }[]; expectsResult?: boolean };
+export type ChoiceReply = { id: string; name: string; role: string; turn: number; expectsResult: boolean; result?: string };
 export type Answer = { turn: number; name: string; action: string; value: string };
 export type PrivateDelivery = { name: string; role: string; messages: string[]; actions: Action[] };
 export type Publication = GamePhase & { snapshot: string; roster: PublicPlayer[]; delivery: PrivateDelivery[]; removeSeat?: string };
-export type GmRoom = Town & { revision: number; snapshot: string | null; seats: Seat[]; answers: Answer[]; networkAddresses: string[]; directMessages: DirectMessage[] };
+export type GmRoom = Town & { revision: number; snapshot: string | null; seats: Seat[]; answers: Answer[]; choiceReplies?: ChoiceReply[]; networkAddresses: string[]; directMessages: DirectMessage[] };
 export type MessageResponse = {
   kind: 'acknowledged' | 'closed' | 'archived'; at: string | null;
 } | { kind: 'answered'; at: string | null; values: { label: string; value: string }[] };
 export type PlayerMessage = {
   id: string; phase: Phase | null; turn: number; sentAt: string | null; messages: string[]; response?: MessageResponse;
-} & ({ kind: 'info' | 'note' } | { kind: 'role'; role: string } | { kind: 'trait'; traits: string[] } | { kind: 'choice'; actions: Action[] });
+} & ({ kind: 'info' | 'note' } | { kind: 'role'; role: string } | { kind: 'trait'; traits: string[] } |
+  { kind: 'choice'; actions: Action[] } | { kind: 'result'; role: string; replyTo: string });
 export type PlayerRoom = Town & {
   name: string; approved: boolean; role: string | null; inbox: PlayerMessage[];
   knownTraits: string[];

@@ -86,8 +86,11 @@ export function parseGameSave(text: string): GameSave {
     if (!isRecord(value) || !characterTypes.includes(value.type as CharacterType)) {
       throw new Error('A character in this save has an invalid alignment.');
     }
+    if (value.stance !== undefined && value.stance !== 'good' && value.stance !== 'evil') {
+      throw new Error('A character in this save has an invalid stance.');
+    }
     return Character.build({
-      ...readRow(value), type: value.type,
+      ...readRow(value), type: value.type, stance: value.stance,
       killed: readFlag(value.killed), finalVoteUsed: readFlag(value.finalVoteUsed),
       sharedWithVillainIfUnused: readFlag(value.sharedWithVillainIfUnused),
     });

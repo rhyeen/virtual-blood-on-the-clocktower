@@ -19,18 +19,19 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-const consoleWith = (directMessages: DirectMessage[] = []) =>
-  <Game online={{ credentials, initial, room: { ...initial, directMessages } }} />;
+const consoleWith = (directMessages: DirectMessage[] = [], data: Partial<GmRoom> = {}) =>
+  <Game online={{ credentials, initial, room: { ...initial, directMessages, ...data } }} />;
 
-test('GM Town roster opens the player’s role and all assigned traits, including hidden ones', () => {
+test('Player Reference opens the player’s role and all assigned traits, including hidden ones', () => {
   render(consoleWith());
   fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: jordan.name } });
   fireEvent.change(screen.getByRole('combobox', { name: 'Saint trait player' }), { target: { value: jordan.name } });
   fireEvent.change(screen.getByRole('combobox', { name: 'Drunk trait player' }), { target: { value: jordan.name } });
   fireEvent.change(screen.getByRole('combobox', { name: 'Lucky trait player' }), { target: { value: casey.name } });
 
-  const openPlayer = () => fireEvent.click(within(screen.getByRole('region', { name: 'Town roster' }))
+  const openPlayer = () => fireEvent.click(within(screen.getByRole('list', { name: 'Player Reference' }))
     .getByRole('button', { name: 'View Jordan Reyes’s role and traits' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Player Reference', exact: true }));
   openPlayer();
   const details = within(screen.getByRole('dialog', { name: jordan.name }));
   expect(details.getByText(/privately ask the Storyteller/)).toBeVisible();
@@ -44,6 +45,7 @@ test('GM Town roster opens the player’s role and all assigned traits, includin
   expect(unassigned.getByText('You survive the first time you would die at night.')).toBeVisible();
   fireEvent.click(unassigned.getByRole('button', { name: 'Close' }));
 
+  fireEvent.click(screen.getByRole('button', { name: 'Characters', exact: true }));
   const characters = within(screen.getByRole('region', { name: 'Characters' }));
   fireEvent.click(characters.getByRole('button', { name: 'Saint', exact: true }));
   const trait = within(screen.getByRole('dialog', { name: 'Saint' }));
@@ -57,6 +59,69 @@ test('GM Town roster opens the player’s role and all assigned traits, includin
   fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
   openPlayer();
   expect(screen.getByRole('dialog', { name: jordan.name })).toBeVisible();
+});
+
+test('the roster views share edits and the Game room menu holds only room settings', async () => {
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ updated: true });
+  const { rerender } = render(consoleWith([], { seats: [jordan, { ...casey, approved: false }] }));
+  const menu = within(screen.getByRole('navigation', { name: 'Game menu' }));
+  fireEvent.click(menu.getByRole('button', { name: 'Game room' }));
+  const room = within(screen.getByRole('dialog', { name: 'Game room' }));
+  expect(room.getByRole('textbox', { name: 'Player invite link' })).toBeVisible();
+  expect(room.queryByRole('button', { name: 'Approve Casey Ly' })).not.toBeInTheDocument();
+  fireEvent.click(room.getByRole('button', { name: 'Close' }));
+
+  const roster = within(screen.getByRole('region', { name: 'Characters' }));
+  fireEvent.click(roster.getByRole('button', { name: /^Player Reference/ }));
+  fireEvent.click(roster.getByRole('button', { name: 'Approve Casey Ly' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(`/${credentials.id}/seat`, credentials.token, { id: casey.id, mode: 'approve' }));
+  rerender(consoleWith());
+  expect(roster.getByRole('button', { name: 'Message Casey Ly' })).toBeVisible();
+  const role = roster.getByRole('combobox', { name: 'Jordan Reyes role' });
+  fireEvent.change(role, { target: { value: (within(role).getByRole('option', { name: 'Oracle' }) as HTMLOptionElement).value } });
+  fireEvent.change(roster.getByRole('combobox', { name: 'Jordan Reyes stance' }), { target: { value: 'evil' } });
+  const player = within(roster.getByRole('list', { name: 'Player Reference' }));
+  fireEvent.click(player.getByRole('checkbox', { name: 'Killed' }));
+  fireEvent.click(player.getByRole('checkbox', { name: 'Final Vote' }));
+
+  fireEvent.click(roster.getByRole('button', { name: 'Characters', exact: true }));
+  expect(roster.getByRole('combobox', { name: 'Oracle stance' })).toHaveValue('evil');
+  fireEvent.change(roster.getByRole('combobox', { name: 'Spy player' }), { target: { value: jordan.name } });
+  expect(roster.getByRole('combobox', { name: 'Oracle player' })).toHaveValue('');
+  expect(roster.getByRole('combobox', { name: 'Spy stance' })).toHaveValue('evil');
+  fireEvent.click(roster.getByRole('button', { name: 'Player Reference', exact: true }));
+  expect(roster.getByRole('combobox', { name: 'Jordan Reyes role' })).toHaveDisplayValue('Spy');
+  expect(roster.getByRole('checkbox', { name: 'Killed' })).toBeChecked();
+  expect(roster.getByRole('checkbox', { name: 'Final Vote' })).toBeChecked();
+});
+
+test('the GM can replace the computed Bedmaker number and send it as the choice result', async () => {
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
+  const taylor = { id: 'taylor-seat', name: 'Taylor Chen', approved: true };
+  const seats = [jordan, casey, taylor];
+  const { rerender } = render(consoleWith([], { seats }));
+  fireEvent.change(screen.getByRole('combobox', { name: 'Bedmaker player' }), { target: { value: jordan.name } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: casey.name } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Gravekeeper player' }), { target: { value: taylor.name } });
+  fireEvent.click(screen.getByRole('button', { name: 'Night', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send next prompt' }));
+  const reply = { id: 'bedmaker-choice', name: jordan.name, role: 'Bedmaker', turn: 1, expectsResult: true };
+  const answers = [casey, taylor].map((player, index) => ({ action: `bedmaker-${index}`, name: jordan.name, turn: 1, value: player.name }));
+  rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, choiceReplies: [reply] }));
+  const result = within(screen.getByRole('form', { name: 'Result for Jordan Reyes' }));
+  const count = result.getByRole('combobox', { name: 'Number of players who used their ability' });
+  expect(count).toHaveValue('0');
+  expect(screen.getByRole('button', { name: 'Finish night' })).toBeDisabled();
+  fireEvent.change(count, { target: { value: '2' } });
+  fireEvent.click(result.getByRole('button', { name: 'Send result' }));
+  const output = '2 players used their ability tonight.';
+  await waitFor(() => expect(result.getByRole('status')).toHaveTextContent(output));
+  expect(request).toHaveBeenCalledWith(`/${credentials.id}/result`, credentials.token, {
+    id: reply.id, turn: 1, message: output,
+  });
+  rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, choiceReplies: [{ ...reply, result: output }] }));
+  expect(screen.getByRole('button', { name: 'Finish night' })).toBeEnabled();
 });
 
 test('only unread messages addressed to the GM pop up, and Reply preselects the sender', async () => {

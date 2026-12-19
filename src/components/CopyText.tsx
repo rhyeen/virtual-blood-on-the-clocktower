@@ -4,6 +4,7 @@ interface Props {
   text: string;
   onCopy: (copySuccessMessage: string) => void;
   deliver?: 'prompt' | 'result';
+  resultCount?: number;
   recipient?: string;
   phone?: { recipient: string; send: () => Promise<void> };
 }

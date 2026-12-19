@@ -1,7 +1,7 @@
 const { createHash, randomBytes, scrypt, timingSafeEqual } = require('node:crypto');
 const { networkInterfaces } = require('node:os');
 const { promisify } = require('node:util');
-const { addMessage, answerLabels, importInbox, syncInbox } = require('./inbox.cjs');
+const { addMessage, answeredChoices, answerLabels, importInbox, syncInbox } = require('./inbox.cjs');
 const { contact, gameMaster, privateMessages } = require('./messages.cjs');
 
 const deriveKey = promisify(scrypt);
@@ -67,8 +67,9 @@ function cleanPublication(body) {
     const actions = entry.actions.map(action => {
       requireValue(action && typeof action.id === 'string' && /^[\w-]{1,80}$/.test(action.id) && typeof action.label === 'string' && action.label.length <= 120 && typeof action.group === 'string', 400, 'Invalid player action.');
       requireValue(Array.isArray(action.options) && action.options.length <= 100, 400, 'Invalid action options.');
+      requireValue(action.expectsResult === undefined || typeof action.expectsResult === 'boolean', 400, 'Invalid action result requirement.');
       const options = action.options.map(option => ({ value: cleanName(option?.value), label: cleanName(option?.label) }));
-      return { id: action.id, label: action.label, group: action.group, options };
+      return { id: action.id, label: action.label, group: action.group, options, ...(action.expectsResult && { expectsResult: true }) };
     });
     return { name: entry.name.trim(), role: entry.role, messages: entry.messages, actions };
   });
@@ -132,6 +133,13 @@ function gmView(room) {
     ...town(room), revision: room.revision, snapshot: room.snapshot, networkAddresses,
     seats: room.seats.map(({ id, name, approved }) => ({ id, name, approved })),
     answers: room.answers.map(({ seatId, ...answer }) => answer),
+    choiceReplies: room.seats.filter(seat => seat.approved).flatMap(seat => {
+      const results = new Map(seat.inbox.filter(message => message.kind === 'result').map(message => [message.replyTo, message.messages[0]]));
+      return answeredChoices(room, seat).map(message => ({
+        id: message.id, name: seat.name, role: message.actions[0].group, turn: message.turn,
+        expectsResult: message.actions.some(action => action.expectsResult), result: results.get(message.id),
+      }));
+    }),
     directMessages: room.directMessages || [],
   };
 }
@@ -279,6 +287,23 @@ function updateRoom(room, save, action, identity, body) {
     return [200, { recorded: true }];
   }
   requireValue(room.gmTokens.includes(identity), 401, 'Sign in as GM to continue.');
+  if (action === 'result') {
+    requireValue(body.turn === room.turn && (room.phase === 'opening' || room.phase === 'night'), 409, 'This choice is from a phase that has ended.');
+    const text = typeof body.message === 'string' && body.message.trim();
+    requireValue(text && text.length <= 3000, 400, 'Enter a result up to 3000 characters.');
+    const seat = room.seats.find(entry => entry.approved && entry.inbox.some(message => message.id === body.id));
+    const choice = seat && answeredChoices(room, seat).find(message => message.id === body.id);
+    requireValue(choice, 404, 'This submitted choice is no longer available.');
+    const delivered = seat.inbox.find(message => message.kind === 'result' && message.replyTo === choice.id);
+    if (delivered) {
+      requireValue(delivered.messages[0] === text, 409, 'A result was already sent for this choice.');
+      return [200, { recorded: true }];
+    }
+    const inbox = [...seat.inbox];
+    addMessage(room, inbox, { kind: 'result', role: choice.actions[0].group, replyTo: choice.id, messages: [text] }, new Date().toISOString());
+    save({ ...room, seats: room.seats.map(entry => entry === seat ? { ...seat, inbox } : entry) });
+    return [200, { recorded: true }];
+  }
   if (action === 'profile') {
     const gameMasterName = cleanName(body.name, 'Game Master');
     save({ ...room, gameMasterName });

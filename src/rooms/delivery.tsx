@@ -1,12 +1,13 @@
 import { Children, cloneElement, isValidElement, ReactNode, useEffect } from 'react';
 import { CopyText } from '../components/CopyText';
 import { Character, Trait } from '../entities/characters';
-import { Action } from './api';
+import { Action, ChoiceReply } from './api';
 
 export type DeliveryEntry = { name: string; messages: string[]; actions: Action[] };
+export type ResultDraft = { text: string; count?: number };
 export type PromptStep = {
   id: string; player: string; role: string; entries: DeliveryEntry[];
-  needsReply: boolean; blocked?: string; gmWait?: string;
+  needsReply: boolean; blocked?: string; gmWait?: string; result?: ResultDraft;
 };
 export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[] };
 export type DeliverPhase = (turn: number, steps: PromptStep[]) => void;
@@ -18,6 +19,8 @@ export type DeliveryProps = {
   progress?: PromptProgress;
   manualReply?: string;
   lockChoices?: boolean;
+  choiceReplies?: ChoiceReply[];
+  hasPhoneReply?: boolean;
 };
 
 type DeliveryCard = {
@@ -28,6 +31,7 @@ type DeliveryNode = {
   children?: ReactNode;
   text?: string;
   deliver?: 'prompt' | 'result';
+  resultCount?: number;
   recipient?: string;
   phone?: { recipient: string; send: () => Promise<void> };
   'data-action'?: string;
@@ -42,9 +46,14 @@ function normalize(message: string) {
   return message.trim().split(/\n\s*\n/).map(paragraph => paragraph.replace(/\s+/g, ' ').trim()).join('\n\n');
 }
 
+const resultRoles = new Set(['Bedmaker', 'Fortune Teller', 'Gossipmonger', 'Ravenkeeper', 'Spy']);
+export const expectsChoiceResult = (role: string) => resultRoles.has(role);
+export const bedmakerResultText = (count: number) => `${count} ${count === 1 ? 'player used' : 'players used'} their ability tonight.`;
+
 function inspectDelivery(cards: DeliveryCard[]) {
   const entries = new Map<string, DeliveryEntry>();
   const choices = new Map<string, { value?: string; options: string[] }>();
+  const results: ResultDraft[] = [];
   function player(name: string) {
     const existing = entries.get(name);
     if (existing) return existing;
@@ -59,7 +68,13 @@ function inspectDelivery(cards: DeliveryCard[]) {
       if (!isValidElement<DeliveryNode>(child)) return;
       const props = child.props;
       if (child.type === CopyText && props.deliver && props.text) {
-        if (props.deliver !== 'result' || !impaired) player(props.recipient || name).messages.push(normalize(props.text));
+        const target = props.recipient || name;
+        const text = normalize(props.text);
+        if (props.deliver === 'result' && target === name && expectsChoiceResult(recipient.role)) {
+          results.push({ text, count: props.resultCount });
+        } else if (props.deliver !== 'result' || !impaired) {
+          player(target).messages.push(text);
+        }
         return;
       }
       if (child.type === 'select' && props.className === 'playerChoice' && props['data-action'] && !props.disabled) {
@@ -73,14 +88,17 @@ function inspectDelivery(cards: DeliveryCard[]) {
         });
         const actionId = props['data-action'];
         choices.set(actionId, { value: props.value, options: Array.from(options.keys()) });
-        if (options.size) player(name).actions.push({ id: actionId, label: props['aria-label'] || 'Choose a player', group: recipient.role, options: Array.from(options.values()) });
+        if (options.size) player(name).actions.push({
+          id: actionId, label: props['aria-label'] || 'Choose a player', group: recipient.role,
+          options: Array.from(options.values()), ...(expectsChoiceResult(recipient.role) && { expectsResult: true }),
+        });
         return;
       }
       walk(props.children);
     });
     walk(contents);
   }
-  return { entries: Array.from(entries.values()), choices: Array.from(choices.values()) };
+  return { entries: Array.from(entries.values()), choices: Array.from(choices.values()), result: results[results.length - 1] };
 }
 
 export function phaseDelivery(cards: DeliveryCard[]): DeliveryEntry[] {
@@ -103,7 +121,7 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     return index < 0 ? roleOrder.length : index;
   };
   return Array.from(groups.entries()).flatMap(([id, group]) => {
-    const { entries, choices } = inspectDelivery(group);
+    const { entries, choices, result } = inspectDelivery(group);
     const { player, role } = group[0].recipient;
     if (!player) return [];
     const needsReply = choices.some(choice => !choice.value || !choice.options.includes(choice.value));
@@ -113,7 +131,7 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     const preparation = group.find(card => card.preparation)?.preparation;
     const blocked = preparation || (!canAnswer ? 'There are too few eligible targets for this action.' : undefined) ||
       (!entries.length ? 'No private result is ready. Send a private ruling if needed.' : undefined);
-    return [{ id, player, role, entries, needsReply, blocked, gmWait: group.find(card => card.gmWait)?.gmWait }];
+    return [{ id, player, role, entries, needsReply, blocked, gmWait: group.find(card => card.gmWait)?.gmWait, result }];
   }).sort((first, second) => order(first.role) - order(second.role));
 }
 
@@ -132,10 +150,14 @@ export function releasedDelivery(steps: PromptStep[], progress?: PromptProgress)
 }
 
 export function promptDelivery(recipient: Character | Trait, delivery?: DeliveryProps): DeliveryProps | undefined {
-  if (!delivery?.progress || delivery.progress.legacy) return delivery;
+  if (!delivery) return undefined;
+  const hasPhoneReply = delivery.choiceReplies?.some(reply => reply.turn === delivery.turn && reply.role === recipient.role &&
+    reply.name.trim().toLowerCase() === recipient.player?.trim().toLowerCase());
+  if (!delivery.progress || delivery.progress.legacy) return { ...delivery, hasPhoneReply };
   const id = promptKey(recipient);
   return {
     ...delivery,
+    hasPhoneReply,
     sendToPhone: delivery.progress.sent.includes(id) && !delivery.progress.skipped.includes(id) ? delivery.sendToPhone : undefined,
     lockChoices: id !== delivery.progress.current,
     connectedNames: id === delivery.manualReply ? [] : delivery.connectedNames,
@@ -159,6 +181,7 @@ export function displayPlayerPrompt(contents: ReactNode, player: string | undefi
     if (child.type === CopyText) {
       const { text, deliver, recipient } = child.props;
       const target = approvedName(recipient || player);
+      if (deliver === 'result' && !recipient && delivery.hasPhoneReply) return child;
       if (!text || !deliver || !target || !sendToPhone || (deliver === 'result' && holdResults)) return child;
       return cloneElement(child, { phone: { recipient: target, send: () => sendToPhone(target, normalize(text)) } });
     }

@@ -54,6 +54,12 @@ function answerLabels(actions, answers) {
   return actions.map(action => ({ label: action.label, value: action.options.find(option => option.value === answers.get(action.id))?.label || answers.get(action.id) }));
 }
 
+function answeredChoices(room, seat) {
+  const actions = new Set(room.answers.filter(answer => answer.seatId === seat.id && answer.turn === room.turn).map(answer => answer.action));
+  return seat.inbox.filter(message => message.kind === 'choice' && message.turn === room.turn &&
+    message.response?.kind === 'answered' && message.actions.every(action => actions.has(action.id)));
+}
+
 function importInbox(room, seat, entry) {
   const { history = [], ...player } = seat;
   const inbox = [];
@@ -68,4 +74,4 @@ function importInbox(room, seat, entry) {
   return syncInbox(room, { ...player, inbox }, entry, null, null);
 }
 
-module.exports = { addMessage, answerLabels, importInbox, syncInbox };
+module.exports = { addMessage, answeredChoices, answerLabels, importInbox, syncInbox };

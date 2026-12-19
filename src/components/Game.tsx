@@ -1,9 +1,9 @@
 import { FunctionComponent, ReactElement, useCallback, useEffect, useRef, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
 import { Credentials, GamePhase, GmRoom, Phase, phaseTitle, roomPath, roomRequest, Seat } from '../rooms/api';
-import { PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
+import { expectsChoiceResult, PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
 import { StorytellerMessageAlert, StorytellerMessages } from '../rooms/DirectMessages';
-import { CreateRoom, GmRoomPanel } from '../rooms/GmControls';
+import { CreateRoom, GmRoomSettings } from '../rooms/GmControls';
 import { PhaseIndicator } from '../rooms/PhaseIndicator';
 import { PromptQueue } from '../rooms/PromptQueue';
 import { useRoomPublisher } from '../rooms/useRoom';
@@ -13,8 +13,9 @@ import { AtNightScreen } from './AtNightScreen';
 import { BluffRoles, MAX_BLUFF_ROLES } from './BluffRoles';
 import { PlayerScreen, TraitPanel } from './PlayerScreen';
 import { playerNameKey } from './PlayerAssignment';
+import { RosterPlayer } from './PlayerReference';
 import { StartGameScreen } from './StartGameScreen';
-import { PlayerReference, RoleBalance } from './WorkspaceDetails';
+import { RoleBalance } from './WorkspaceDetails';
 
 export const allCharacters: Character[] = [
   new Character('Gravekeeper', true, 'townsfolk'),
@@ -98,6 +99,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   });
 
   const [createRoom, setCreateRoom] = useState(false);
+  const [roomSettings, setRoomSettings] = useState(false);
   const [messagePanel, setMessagePanel] = useState<{ recipient?: string }>();
   const [removingPlayer, setRemovingPlayer] = useState<Seat>();
   const [wideRoster, setWideRoster] = useState(false);
@@ -156,15 +158,30 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     setTraits(current => current.map((entry, i) => i === index ? trait : entry));
   };
 
-  const removePlayer = (seat: Seat) => {
-    const matches = (name?: string) => !!name && playerNameKey(name) === playerNameKey(seat.name);
+  const changeRole = (name: string, index?: number) => {
+    const previousIndex = characters.findIndex(character => playerNameKey(character.player ?? '') === playerNameKey(name));
+    if (previousIndex === index) return;
+    const previous = characters[previousIndex];
+    if (index === undefined) {
+      if (previous) updateCharacter(previousIndex, previous.withAssignment());
+    } else {
+      const destination = characters[index];
+      if (!destination || (previous && destination.player)) return;
+      if (previous) {
+        setCharacters(current => current.map((entry, entryIndex) => entryIndex === index ? entry.withAssignment(name, previous)
+          : entryIndex === previousIndex ? entry.withAssignment() : entry));
+      } else {
+        updateCharacter(index, destination.withAssignment(name));
+      }
+    }
+    if (previous && manualReply === JSON.stringify([previous.role, previous.player])) setManualReply(undefined);
+  };
+
+  const removePlayer = ({ name, seat }: RosterPlayer) => {
+    const matches = (candidate?: string) => !!candidate && playerNameKey(candidate) === playerNameKey(name);
     const index = characters.findIndex(character => matches(character.player));
     if (index !== -1) {
-      const unassigned = characters[index].copy();
-      unassigned.player = undefined;
-      unassigned.killed = false;
-      unassigned.finalVoteUsed = false;
-      updateCharacter(index, unassigned);
+      updateCharacter(index, characters[index].withAssignment());
     }
     setTraits(current => current.map(trait => {
       if (!matches(trait.player)) return trait;
@@ -325,14 +342,19 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     if (!seat) throw new Error('Approve this phone in Game room before sending.');
     await roomRequest(`/${online.credentials.id}/note`, online.credentials.token, { id: seat.id, message });
   } : undefined;
-  const deliveryProps = { turn: live.turn, onDelivery: receiveDelivery, connectedNames, sendToPhone: sendPrompt, progress, manualReply };
+  const choiceReplies = online?.room.choiceReplies?.filter(reply => reply.turn === live.turn && expectsChoiceResult(reply.role)) ?? [];
+  const results = choiceReplies.map(reply => ({
+    reply, draft: steps.find(step => step.role === reply.role && playerNameKey(step.player) === playerNameKey(reply.name))?.result,
+  }));
+  const deliveryProps = { turn: live.turn, onDelivery: receiveDelivery, connectedNames, sendToPhone: sendPrompt, progress, manualReply, choiceReplies };
   const currentStep = steps.find(step => step.id === progress.current && !progress.skipped.includes(step.id));
   const nextStep = progress.legacy ? undefined : steps.find(step => !progress.sent.includes(step.id) && !progress.skipped.includes(step.id));
   const phoneConnected = currentStep && connectedNames?.some(name => playerNameKey(name) === playerNameKey(currentStep.player));
   const waitingFor = currentStep?.needsReply
     ? currentStep.blocked || (phoneConnected && manualReply !== currentStep.id ? `Waiting for ${currentStep.player} to reply on their phone.` : `Record ${currentStep.player}’s reply in the action panel.`)
     : currentStep?.gmWait;
-  const canFinish = synced.settled && queueReady && !waitingFor && !nextStep;
+  const canFinish = synced.settled && queueReady && !waitingFor && !nextStep &&
+    !results.some(({ reply }) => reply.expectsResult && !reply.result && reply.name !== removingPlayer?.name);
   const changePhase = (phase: Phase) => {
     const turn = live.turn + 1;
     const deadAtStart = phase === 'night' ? roster.filter(player => player.killed).map(player => player.name) : undefined;
@@ -366,13 +388,23 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
         : targetPhase === 'opening'
           ? 'Begin opening to prepare clues, role messages, and bluffs for delivery.'
           : 'Begin night to prepare the ordered actions for delivery.';
+  const rosterPanel = <PlayerScreen characters={characters} traits={traits} seats={seats} updateCharacter={updateCharacter}
+    initialView={screen === 'players' ? 'characters' : 'reference'}
+    management={{
+      changeRole,
+      remove: removePlayer,
+      removingId: removingPlayer?.id,
+      approve: online && (async seat => {
+        await roomRequest(`/${online.credentials.id}/seat`, online.credentials.token, { id: seat.id, mode: 'approve' });
+      }),
+      message: online && (seat => setMessagePanel({ recipient: seat.id })),
+    }} />;
   const sidebar = (
     <>
-      {online && <GmRoomPanel auth={online.credentials} room={online.room} phase={live.phase} error={synced.error || online.connectionError}
-        connected={synced.connected} removing={removingPlayer} onRemove={removePlayer} onMessage={seat => setMessagePanel({ recipient: seat.id })} />}
-      {screen === 'players' && <TraitPanel traits={traits} players={players} seats={seats} updateTrait={updateTrait} />}
-      <PlayerReference players={players} traits={traits} seats={seats} />
-      {screen === 'players' && <RoleBalance players={players} />}
+      {screen === 'players' ? <>
+        <TraitPanel traits={traits} players={players} seats={seats} updateTrait={updateTrait} />
+        <RoleBalance players={players} />
+      </> : !split && rosterPanel}
     </>
   );
 
@@ -380,12 +412,15 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     <div className="game-shell" data-theme={online && live.phase === 'day' ? 'day' : undefined}>
       <aside className="navigation">
         <div className="wordmark"><span className="clock-mark" aria-hidden="true" /><div><strong>Clocktower</strong><span>Storyteller console</span></div></div>
-        <nav className="phase-nav" aria-label="Game phases">
+        <nav className="phase-nav" aria-label="Game menu">
           {(Object.keys(phases) as Screen[]).map(phase => (
             <button key={phase} type="button" aria-current={phase === screen ? 'page' : undefined} onClick={() => setScreen(phase)}>
               <span aria-hidden="true">{phases[phase].icon}</span>{phases[phase].label}
             </button>
           ))}
+          {online && <button className="room-nav-link" type="button" aria-haspopup="dialog" onClick={() => setRoomSettings(true)}>
+            <span aria-hidden="true">⚙</span>Game room
+          </button>}
         </nav>
         <div className="navigation-note"><span aria-hidden="true" /> <div><strong>Storyteller view</strong><p>Contains hidden roles</p></div></div>
       </aside>
@@ -420,19 +455,13 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
         </section>}
         {online && screen !== 'players' && live.phase === targetPhase && queueReady && <PromptQueue
           steps={steps} progress={progress} current={currentStep} next={nextStep} waitingFor={waitingFor} settled={synced.settled}
+          auth={online.credentials} results={results}
           manualReply={!!currentStep && manualReply === currentStep.id}
           onToggleReply={() => setManualReply(value => value === currentStep?.id ? undefined : currentStep?.id)}
           onSend={sendNext} onSkip={skipStep} />}
         <div className={split ? 'phase-split' : screen === 'atNight' ? 'workspace-night' : 'workspace-grid'}>
-          {split && <div className="split-roster"><PlayerScreen characters={characters} traits={traits} updateCharacter={updateCharacter} seats={seats} /></div>}
-          {screen === 'players' &&
-            <PlayerScreen
-              characters={characters}
-              traits={traits}
-              updateCharacter={updateCharacter}
-              seats={seats}
-            />
-          }
+          {split && <div className="split-roster">{rosterPanel}</div>}
+          {screen === 'players' && rosterPanel}
           {(screen === 'startGame' || live.phase === 'opening') &&
             <div hidden={screen !== 'startGame'} className="phase-view">
             {screen === 'startGame' && <BluffRoles choices={bluffChoices} selectedCount={bluffRoles.length} villain={villainPlayer}
@@ -455,7 +484,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
               setTownguardChoices={setTownguardChoices}
               fortuneTellerChoice={fortuneTellerRegisterChoice}
               setFortuneTellerChoice={setFortuneTellerRegisterChoice}
-            />{split && screen === 'startGame' && <aside className="workspace-side phase-tools" aria-label="Game details">{sidebar}</aside>}</div>
+            /></div>
           }
           {(screen === 'atNight' || live.phase === 'night') &&
             <div hidden={screen !== 'atNight'} className="phase-view"><AtNightScreen
@@ -511,6 +540,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
           {screen !== 'atNight' && !split && <aside className="workspace-side" aria-label="Game details">{sidebar}</aside>}
         </div>
       </main>
+      {online && roomSettings && <GmRoomSettings auth={online.credentials} room={online.room} phase={live.phase}
+        error={synced.error || online.connectionError} connected={synced.connected} close={() => setRoomSettings(false)} />}
       {online && messagePanel && <StorytellerMessages auth={online.credentials} gameMaster={online.room.gameMaster} seats={online.room.seats}
         messages={online.room.directMessages || []} initialRecipient={messagePanel.recipient} close={() => setMessagePanel(undefined)} />}
       {online && <StorytellerMessageAlert auth={online.credentials} room={online.room} paused={!!messagePanel}

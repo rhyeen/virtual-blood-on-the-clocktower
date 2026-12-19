@@ -126,6 +126,10 @@ function PlayerView({ id, token }: { id: string; token: string }) {
   const inbox = data?.inbox || [];
   const bluffs = isVillainRole(data?.role) ? openingBluffRoles(inbox) : [];
   const pending = inbox.filter(message => !message.response && !responded.includes(message.id));
+  const deliveredResults = new Set(inbox.flatMap(message => message.kind === 'result' ? [message.replyTo] : []));
+  const waitingForResult = inbox.some(message => message.kind === 'choice' && message.turn === data?.turn &&
+    message.actions.some(action => action.expectsResult) && (message.response?.kind === 'answered' || responded.includes(message.id)) &&
+    !deliveredResults.has(message.id));
   const active = pending[0];
   const gameSnoozed = gameReminder.reminder && gameReminder.reminder.item === active?.id;
   const nightTurn = data?.approved && data.phase === 'night' ? data.turn : undefined;
@@ -159,6 +163,7 @@ function PlayerView({ id, token }: { id: string; token: string }) {
         {attentionCount > 0 && <span className="message-count" aria-label={`${attentionCount} messages need attention`}>{attentionCount}</span>}
       </button>
     </nav>
+    {waitingForResult && <p className="waiting-for-result" role="status"><span aria-hidden="true" /> Waiting for the GM’s response</p>}
     {error && <p className="room-error" role="alert">{error.message}</p>}
     {error instanceof RoomError && error.status === 401 && <button type="button" className="button" onClick={() => {
       localStorage.removeItem(tokenKey(id, false));

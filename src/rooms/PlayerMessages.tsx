@@ -9,6 +9,7 @@ function messageTitle(message: PlayerMessage) {
   switch (message.kind) {
     case 'role': return 'Your role';
     case 'trait': return 'Your traits';
+    case 'result': return `${roleName(message.role)} result`;
     case 'note': return 'From your storyteller';
     case 'choice': return 'Your choice is needed';
     default: return message.phase ? `${phaseTitle(message.phase)} information` : 'Game information';

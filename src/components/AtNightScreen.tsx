@@ -1,6 +1,6 @@
 import React, { ChangeEvent, FunctionComponent, ReactElement, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
-import { buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptDelivery, promptKey } from '../rooms/delivery';
+import { bedmakerResultText, buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptDelivery, promptKey } from '../rooms/delivery';
 import { hasDistinctPlayers } from '../utils/playerChoices';
 import { CharacterRecord } from './CharacterRecord';
 import { CopyFeedback, PromptCard } from './PromptCard';
@@ -524,6 +524,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
       }
       return 1;
     };
+    const activityCount = hasDistinctPlayers(props.bedmakerChoices)
+      ? countAbility(props.bedmakerChoices[0]) + countAbility(props.bedmakerChoices[1]) : undefined;
 
     prompts.push([bedmaker, 
       <CopyText
@@ -566,8 +568,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           waitForSavedFromDeath ? waitForSavedFromDeath : 
           waitForVillain ? waitForVillain : 
           waitForAssassin ? waitForAssassin :
-          !hasDistinctPlayers(props.bedmakerChoices) ? undefined :
-          <CopyText deliver="result" onCopy={copyText} text={(countAbility(props.bedmakerChoices[0]) + countAbility(props.bedmakerChoices[1])) + ' player(s) used their ability tonight'} />
+          activityCount === undefined ? undefined :
+          <CopyText deliver="result" onCopy={copyText} text={bedmakerResultText(activityCount)} resultCount={activityCount} />
         }
       </div>
     )]);

@@ -98,7 +98,7 @@ describe('gameplay and save regressions', () => {
     render(<App />);
     assignPlayers({ Ravenkeeper: 'Rae' });
     clickButton('Night');
-    choose(screen.getByRole('combobox'), 'Rae');
+    choose(screen.getByRole('combobox', { name: 'Daytime execution' }), 'Rae');
 
     expect(results().getByText('Executed Today')).toBeVisible();
     expect(screen.queryByRole('heading', { name: 'Ravenkeeper died!' })).not.toBeInTheDocument();

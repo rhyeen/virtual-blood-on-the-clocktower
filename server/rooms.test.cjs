@@ -202,6 +202,41 @@ test('room data survives a server restart and rejects stale GM updates', async t
   assert.equal((await newServer(`${room}/publish`, { token: gm, body: publication })).status, 409);
 });
 
+test('a GM can send an edited, private result linked to an answered choice exactly once', async t => {
+  const restart = await start(t);
+  const api = await restart();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  const morrow = await joinPhone(api, room, gm, 'Morrow');
+  for (const phone of [ada, morrow]) await api(`${room}/seat`, { token: gm, body: { id: phone.seat, mode: 'approve' } });
+  const delivery = publication.delivery.map(entry => ({
+    ...entry, actions: entry.actions.map(action => ({ ...action, group: entry.role, expectsResult: true })),
+  }));
+  assert.equal((await api(`${room}/publish`, { token: gm, body: { ...publication, delivery } })).status, 200);
+  const choice = (await api(`${room}/player`, ada)).data.inbox.find(message => message.kind === 'choice');
+  assert.equal(choice.actions[0].expectsResult, true);
+  const reply = { id: choice.id, turn: 1, message: 'Neither player registers as the Villain.' };
+  assert.equal((await api(`${room}/result`, { token: gm, body: reply })).status, 404);
+  const values = { 'fortune-0': 'Morrow', 'fortune-1': 'Evan' };
+  assert.equal((await api(`${room}/choices`, { token: ada.token, body: { id: choice.id, turn: 1, values } })).status, 200);
+  assert.deepEqual((await api(`${room}/gm`, { token: gm })).data.choiceReplies, [{
+    id: choice.id, name: 'Ada', role: 'Fortune Teller', turn: 1, expectsResult: true,
+  }]);
+  assert.equal((await api(`${room}/result`, { token: ada.token, body: reply })).status, 401);
+  assert.equal((await api(`${room}/result`, { token: gm, body: { ...reply, turn: 0 } })).status, 409);
+  assert.equal((await api(`${room}/result`, { token: gm, body: reply })).status, 200);
+  assert.equal((await api(`${room}/result`, { token: gm, body: reply })).status, 200);
+  assert.equal((await api(`${room}/result`, { token: gm, body: { ...reply, message: 'Changed after sending.' } })).status, 409);
+  assert.equal((await api(`${room}/publish`, { token: gm, body: { ...publication, revision: 1, delivery: [] } })).status, 200);
+  const reopened = await restart();
+  const results = (await reopened(`${room}/player`, ada)).data.inbox.filter(message => message.kind === 'result');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].replyTo, choice.id);
+  assert.deepEqual(results[0].messages, [reply.message]);
+  assert.equal((await reopened(`${room}/gm`, { token: gm })).data.choiceReplies[0].result, reply.message);
+  assert.equal((await reopened(`${room}/player`, morrow)).data.inbox.some(message => message.kind === 'result'), false);
+});
+
 test('approved phones get only their own role and disclosed traits in the lobby', async t => {
   const api = await (await start(t))();
   const { room, gm } = await create(api);

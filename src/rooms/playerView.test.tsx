@@ -126,6 +126,36 @@ test('the Zoom reminder is dismissible and returns once per night for approved p
   expect(request).not.toHaveBeenCalled();
 });
 
+test('a result-bearing choice waits for the GM and the linked reply arrives in the game inbox', async () => {
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
+  const choice: api.PlayerMessage = {
+    id: 'bedmaker-choice', kind: 'choice', phase: 'night', turn: 3, sentAt: date, messages: [],
+    actions: [{ id: 'bedmaker-0', group: 'Bedmaker', label: 'First player', expectsResult: true, options: [{ label: contact.name, value: contact.name }] }],
+  };
+  const night: PlayerRoom = { ...room, phase: 'night', turn: 3, role: 'Bedmaker', inbox: [...room.inbox, choice] };
+  const waiting = 'Waiting for the GM’s response';
+  const { update } = view(night);
+  fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+  expect(screen.queryByText(waiting)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('combobox', { name: 'First player' }), { target: { value: contact.name } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send choice' }));
+  expect(await screen.findByText(waiting)).toBeVisible();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Roles' }));
+  expect(screen.getByText(waiting)).toBeVisible();
+  const submitted: api.PlayerMessage = { ...choice, response: { kind: 'answered', at: date, values: [{ label: 'First player', value: contact.name }] } };
+  update({ ...night, inbox: [...room.inbox, submitted, {
+    id: 'bedmaker-result', kind: 'result', role: 'Bedmaker', replyTo: choice.id, phase: 'night', turn: 3, sentAt: date,
+    messages: ['1 player used their ability tonight.'],
+  }] });
+  expect(screen.queryByText(waiting)).not.toBeInTheDocument();
+  const result = within(screen.getByRole('dialog', { name: 'Bedmaker result' }));
+  expect(result.getByText('1 player used their ability tonight.')).toBeVisible();
+  fireEvent.click(result.getByRole('button', { name: 'Acknowledge' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(request).toHaveBeenCalledWith(`/${id}/acknowledge`, 'phone-token', { id: 'bedmaker-result' });
+});
+
 test('the named Game Master and you come first, and delivered Villain bluffs remain readable in Town', async () => {
   localStorage.setItem(`clocktower:${id}:${room.selfId}:deductions`, JSON.stringify({ guesses: {
     Cleric: { status: 'assigned', player: contact.name, confidence: '?' },

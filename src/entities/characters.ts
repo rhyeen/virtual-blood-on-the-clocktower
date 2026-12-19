@@ -41,6 +41,7 @@ export class Trait {
 }
 
 export type CharacterType = 'townsfolk' | 'minion' | 'villain' | 'outsiderGood' | 'outsiderEvil';
+export type Stance = 'good' | 'evil';
 
 export const characterGroups: ReadonlyArray<{ type: CharacterType; label: string }> = [
   { type: 'townsfolk', label: 'Townsfolk' },
@@ -57,6 +58,7 @@ export class Character {
   finalVoteUsed: boolean;
   role: string;
   player?: string;
+  stance?: Stance;
   type: CharacterType;
   sharedWithVillainIfUnused: boolean;
 
@@ -78,6 +80,7 @@ export class Character {
       finalVoteUsed: this.finalVoteUsed,
       role: this.role,
       player: this.player,
+      stance: this.stance,
       type: this.type,
       sharedWithVillainIfUnused: this.sharedWithVillainIfUnused,
     };
@@ -91,6 +94,7 @@ export class Character {
     c.finalVoteUsed = json.finalVoteUsed;
     c.role = json.role;
     c.player = json.player;
+    c.stance = json.stance;
     c.type = json.type;
     c.sharedWithVillainIfUnused = json.sharedWithVillainIfUnused;
     return c;
@@ -104,8 +108,12 @@ export class Character {
     return !!traits.find(trait => trait.role === 'Drunk' && this.player === trait.player);
   }
 
-  get isGood(): boolean {
+  get defaultGood(): boolean {
     return this.type === 'townsfolk' || this.type === 'outsiderGood';
+  }
+
+  get isGood(): boolean {
+    return this.stance ? this.stance === 'good' : this.defaultGood;
   }
 
   get isEvil(): boolean {
@@ -123,6 +131,17 @@ export class Character {
     ch.finalVoteUsed = this.finalVoteUsed;
     ch.sharedWithVillainIfUnused = this.sharedWithVillainIfUnused;
     ch.player = this.player;
+    ch.stance = this.stance;
     return ch;
+  }
+
+  withAssignment(player?: string, previous?: Character): Character {
+    const updated = this.copy();
+    updated.player = player;
+    updated.stance = previous?.stance;
+    updated.killed = previous?.killed ?? false;
+    updated.finalVoteUsed = previous?.finalVoteUsed ?? false;
+    updated.sharedWithVillainIfUnused = false;
+    return updated;
   }
 }
