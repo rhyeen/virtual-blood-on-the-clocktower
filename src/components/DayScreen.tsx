@@ -7,6 +7,10 @@ interface Props {
   players: PlayerState[];
   active: boolean;
   finalDay: boolean;
+  vampireInPlay: boolean;
+  markedPlayer?: string;
+  markedExecution: boolean;
+  createsSpawn: boolean;
   onAccuse: (accuser: string, accused: string) => void;
   onRemoveAccusation: (accuser: string) => void;
   onVote: (accuser?: string) => void;
@@ -14,7 +18,8 @@ interface Props {
   onExecution: (id?: string) => void;
 }
 
-export function DayScreen({ day, players, active, finalDay, onAccuse, onRemoveAccusation, onVote, onFinalVote, onExecution }: Props) {
+export function DayScreen({ day, players, active, finalDay, vampireInPlay, markedPlayer, markedExecution, createsSpawn,
+  onAccuse, onRemoveAccusation, onVote, onFinalVote, onExecution }: Props) {
   const [accuser, setAccuser] = useState('');
   const [accused, setAccused] = useState('');
   const living = players.filter(player => !player.publicDead);
@@ -93,6 +98,14 @@ export function DayScreen({ day, players, active, finalDay, onAccuse, onRemoveAc
         <h3>Game over</h3>
         <p>{day.executed.name}, the Saint, was executed. The evil team wins.</p>
       </div> : <p className="empty-state">{day.executed ? `${day.executed.name} was executed.` : day.closed ? 'No execution.' : 'Execution is recorded during Day.'}</p>}
+      {active && vampireInPlay && <div className="vampire-note" role="status">
+        <strong>Vampire’s mark · Storyteller only</strong>
+        <p>{markedPlayer ? markedExecution
+          ? createsSpawn ? `Finishing Day will execute ${markedPlayer} and turn them into a Vampire Spawn as Night begins. They will remain dead.`
+            : `This execution will not turn ${markedPlayer} into a Vampire Spawn.`
+          : `The Vampire marked ${markedPlayer}. The mark expires when Day ends unless the town executes them.`
+          : 'There is no active mark for this day.'}</p>
+      </div>}
     </section>
   </div>;
 }

@@ -1,8 +1,8 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { Action, ChoiceReply, Credentials, PromptReceipt, roomRequest } from './api';
 import { playerLabel, playerNameKey } from '../components/PlayerAssignment';
 import { StorytellerChoice, StorytellerChoiceProps } from '../components/StorytellerChoice';
-import { bedmakerResultText, PromptAttempt, PromptDetails, PromptProgress, PromptStep, ResultDraft } from './delivery';
+import { bedmakerResultText, matchesPromptActions, PromptAttempt, PromptDetails, PromptProgress, PromptStep, ResultDraft } from './delivery';
 
 export type ResultTarget = ChoiceReply & { manualTargets?: string[]; waitingForPhone?: boolean };
 export type QueueResult = { reply: ResultTarget; draft?: ResultDraft };
@@ -97,7 +97,16 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
   const [initialSetup, setInitialSetup] = useState<Record<string, StorytellerChoiceProps>>({});
   const [initialSelections, setInitialSelections] = useState<Record<string, string>>();
   const [initialBluffs, setInitialBluffs] = useState<string[]>();
-  const attempt = queue.progress.attempts?.[step.id];
+  const recordedAttempt = queue.progress.attempts?.[step.id];
+  const attempt = recordedAttempt?.reset ? undefined : recordedAttempt;
+  const resetVersion = recordedAttempt?.reset ? recordedAttempt.version : undefined;
+  useEffect(() => {
+    if (resetVersion === undefined) return;
+    setEdits({});
+    setInitialSetup({});
+    setInitialSelections(undefined);
+    setInitialBluffs(undefined);
+  }, [resetVersion]);
   const done = queue.complete(step);
   const title = `${step.player} · ${step.role}`;
   const actions = step.entries.find(entry => entry.name === step.player)?.actions ?? [];
@@ -109,7 +118,7 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
   const connected = (name: string) => queue.connectedNames.some(entry => sameName(entry, name));
   const receipts = queue.receipts.filter(entry => entry.promptKey === step.id && entry.promptVersion === attempt?.version);
   const received = receipts.filter(entry => sameName(entry.name, step.player)).pop();
-  const answered = received?.status === 'answered' || (!attempt && queue.receipts.some(receipt =>
+  const answered = received?.status === 'answered' || (!recordedAttempt && queue.receipts.some(receipt =>
     !receipt.promptKey && receipt.role === step.role && sameName(receipt.name, step.player) && receipt.status === 'answered'));
   const optionLabel = ({ label, value }: Action['options'][number]) => label === value ? playerLabel(value, queue.playerRoles) : label;
   const replies = actions.map(action => {
@@ -122,7 +131,7 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
   const awaitingAcknowledgment = (result?.reply.result && !result.reply.acknowledged) ||
     (!attempt?.choice && receipts.some(receipt => !receipt.status));
   const status = done ? (open && awaitingAcknowledgment ? 'Done · awaiting acknowledgment' : 'Done') : step.beforeSend ? 'Needs setup'
-    : attempt && attempt.choice !== !!step.canSendChoice ? 'Action changed'
+    : attempt && !matchesPromptActions(attempt, step) ? 'Action changed'
     : result?.reply.result ? 'Result sent'
     : result && !step.needsReply ? 'Result to send'
     : step.gmWait ? 'GM decision needed'

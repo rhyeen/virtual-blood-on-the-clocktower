@@ -33,6 +33,7 @@ export type MessageResponse = {
 } | { kind: 'answered'; at: string | null; values: { label: string; value: string }[] };
 export type PlayerMessage = {
   id: string; phase: Phase | null; turn: number; sentAt: string | null; messages: string[]; response?: MessageResponse; promptKey?: string;
+  assignment?: { role?: string; traits?: string[] };
 } & ({ kind: 'info' | 'note' } | { kind: 'role'; role: string } | { kind: 'trait'; traits: string[] } |
   { kind: 'choice'; actions: Action[] } | { kind: 'result'; role: string; replyTo?: string } | { kind: 'bluffs'; roles: string[] });
 export type PlayerRoom = Town & {

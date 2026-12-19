@@ -35,6 +35,10 @@ interface Props {
   setTownguardChoices: (players: [PlayerUndef, PlayerUndef]) => void;
   fortuneTellerChoice: PlayerUndef;
   setFortuneTellerChoice: (player: PlayerUndef) => void;
+  vampireSpawnChoice: PlayerUndef;
+  setVampireSpawnChoice: (player: PlayerUndef) => void;
+  vampireTargets: string[];
+  openingComplete: boolean;
 }
 
 export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement => {
@@ -59,6 +63,8 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   const players = playerCharacters.map(c => c.player || '');
   const minion = chs.find(c => c.type === 'minion' && c.player);
   const villain = chs.find(c => c.type === 'villain' && c.player);
+  const vampire = villain?.role === 'Vampire' ? villain : undefined;
+  const vampireSetup = vampire && minion && !props.openingComplete ? 'Clear all Minion assignments before sending the Vampire’s opening prompt.' : undefined;
   const progress = props.delivery?.progress;
   const bluffRoles = props.bluffChoices.filter(({ character }) => character.sharedWithVillainIfUnused).map(({ character }) => character.role);
   const bluffsReady = bluffRoles.length === MAX_BLUFF_ROLES || !!progress?.legacy;
@@ -82,7 +88,19 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
       You will not be given that role’s abilities.
   ` : '';
 
-  if (minion && villain) {
+  if (vampire) {
+    prompts.push([vampire, `
+      You are the Vampire. You do not start with any Minions, and you are on the evil team.
+      ${bluffSuggestion(false)}
+      ${props.openingComplete || props.vampireTargets.length ? 'Choose a player to mark for the coming day. If the town executes them that day, they become your Vampire Spawn at the start of the next night. They stay dead and join the evil team.' : 'There is no eligible player to mark for the coming day.'}
+      On later nights, you can mark a player and choose a different player to kill.
+    `, !props.openingComplete && props.vampireTargets.length ? <select className="playerChoice" aria-label="Vampire spawn target" data-action="spawn"
+      value={props.vampireTargets.includes(props.vampireSpawnChoice ?? '') ? props.vampireSpawnChoice : NULL}
+      onChange={event => props.setVampireSpawnChoice(selectPlayer(event))}>
+      <option value={NULL}>Select player to mark</option>
+      {props.vampireTargets.map(player => <option key={player} value={player}>{player}</option>)}
+    </select> : undefined]);
+  } else if (minion && villain) {
     prompts.push([minion, `
       You are a Minion.
       You are on the evil team.
@@ -170,7 +188,9 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   }
 
   const investigator = chs.find(c => c.role === 'Investigator' && c.player);
-  if (investigator && !minion) {
+  if (investigator && vampire) {
+    prompts.push([investigator, 'You are the Investigator. There is no Minion in play at the start of this game.', undefined]);
+  } else if (investigator && !minion) {
     if (!props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Cannot have an investigator without a minion." /></div>;
     }
@@ -436,20 +456,6 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
     `, undefined]);
   }
 
-  const vampire = chs.find(c => c.role === 'Vampire' && c.player);
-  if (vampire && minion) {
-    if (!props.sharedRoom) {
-      return <div className="panel empty-state"><StorytellerText text="Vampire cannot start with a minion." /></div>
-    }
-    prompts.push([vampire, <StorytellerText text="Clear the Minion assignment to generate the Vampire’s opening prompt." />, undefined]);
-  } else if (vampire) {
-    prompts.push([vampire, `
-      You are the Vampire.  You do not start with any Minions, but you can gain them.  When you do, and you'll know you do base on your ability, I advise you to secretly plan with your new Minion(s).
-      Right now, choose a player.  If that player is executed (aka, voted by the group for death) the next day, they become a Vampire Spawn at the start of the next night.
-      At the beginning of each night, I will ask you to repeat this process and I will ask you to choose a different player to kill."
-    `, undefined]);
-  }
-
   const cleric = chs.find(c => c.role === 'Cleric' && c.player);
   if (cleric) {
     prompts.push([cleric, `
@@ -538,17 +544,19 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           .forEach(({ index }) => props.updateBluff(index, true));
       },
     };
+    const setupMessage = recipient === vampire ? vampireSetup : undefined;
     const body = <>
       {!props.delivery && renderBluffs?.(props.updateBluff)}
+      {setupMessage && !props.delivery && <StorytellerText text={setupMessage} />}
       {typeof message !== 'string' && <div>{message}</div>}
       {text && (!picksBluffs || bluffsReady || props.delivery) && <PromptMessage text={text} deliver={clue ? 'result' : 'prompt'} />}
     </>;
     const preparation = typeof message !== 'string' && message.type === StorytellerText ? message.props.text : undefined;
-    const beforeSend = picksBluffs && !bluffsReady
+    const beforeSend = setupMessage || (picksBluffs && !bluffsReady
       ? props.bluffChoices.length < MAX_BLUFF_ROLES
         ? 'Fewer than three unused good roles are available. Free up more roles or mark this action done.'
         : 'Choose three bluff roles before sending.'
-      : preparation && controls ? preparation : undefined;
+      : preparation && controls ? preparation : undefined);
     return { recipient, impaired, impairment: impaired ? 'Drunk' : undefined, body, controls, preparation, beforeSend, bluffs,
       bluffRoles: picksBluffs ? bluffRoles : undefined };
   });

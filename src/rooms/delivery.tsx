@@ -11,7 +11,8 @@ export type PromptStep = {
   needsReply: boolean; selectedTargets: string[]; selections: Record<string, string>; blocked?: string; canSendChoice?: boolean;
   beforeSend?: string; gmWait?: string; result?: ResultDraft; bluffRoles?: string[];
 };
-export type PromptAttempt = { version: number; manual?: boolean; choice?: boolean; messages: { name: string; text: string }[] };
+export type PromptAttempt = { version: number; manual?: boolean; choice?: boolean; actions?: string[]; reset?: boolean;
+  messages: { name: string; text: string }[] };
 export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[];
   sentBluffs?: { stepId: string; roles: string[] }; attempts?: Record<string, PromptAttempt>; done?: Record<string, boolean> };
 export type DeliverPhase = (turn: number, steps: PromptStep[]) => void;
@@ -122,6 +123,11 @@ export function phaseDelivery(cards: DeliveryCard[]): DeliveryEntry[] {
 
 export const promptKey = (recipient: Character | Trait) => JSON.stringify([recipient.role, recipient.player]);
 
+export function matchesPromptActions(attempt: PromptAttempt, step: PromptStep) {
+  return !!attempt.choice === !!step.canSendChoice &&
+    (!attempt.actions || attempt.actions.join() === Object.keys(step.selections).join());
+}
+
 export function buildPhaseActions(cards: DeliveryCard[], roleOrder: readonly string[] = []) {
   const details = new Map<string, PromptDetails>();
   const groups = new Map<string, DeliveryCard[]>();
@@ -171,6 +177,7 @@ export function releasedDelivery(steps: PromptStep[], progress?: PromptProgress)
   for (const step of steps) {
     const attempt = progress?.attempts?.[step.id];
     if (attempt) {
+      if (attempt.reset || (!attempt.manual && !matchesPromptActions(attempt, step))) continue;
       const actions = step.entries.find(entry => entry.name === step.player)?.actions ?? [];
       const messages = new Map((attempt.manual ? [] : attempt.messages).map(({ name, text }) => [name, text]));
       if (!messages.has(step.player)) messages.set(step.player, '');

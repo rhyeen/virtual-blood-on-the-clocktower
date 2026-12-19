@@ -56,6 +56,10 @@ interface Props {
   setAssassinChoice: (player: PlayerUndef) => void;
   assassinUsed: boolean;
   night: ReturnType<typeof resolveNight>;
+  ignoreHeroAbility: boolean;
+  toggleHeroAbility?: () => void;
+  allowReaperAfterDayDeath: boolean;
+  toggleReaperDayDeath?: () => void;
   playerId: (name?: string) => string | undefined;
   isPublicDead: (name?: string) => boolean;
   confirmOutcome: (id: string, dead: boolean, publicDead: boolean) => void;
@@ -97,23 +101,23 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   const isTempDrunk = (player?: string) => night.impaired.includes(props.playerId(player) ?? '');
   const heroStoppedVillain = (player?: string) => !!player && player === villain?.player && night.heroStopped;
   const heroResult = (player: PlayerUndef) => heroStoppedVillain(player)
-    ? <PromptMessage deliver="result" text={`The Hero stopped you from murder tonight, but revealed themselves to be ${hero?.player}.`} />
+    ? <PromptMessage deliver="prompt" text={`${hero?.player} is the Hero. The Hero stopped you from attacking tonight.`} />
     : undefined;
 
   const evilTwin = chs.find(c => c.role === 'Evil Twin' && c.player);
-  const minionWasDead = !!night.twinSuccession;
-  if (evilTwin && !evilTwin.killed && minion && minionWasDead) {
+  const killedMinion = chs.find(c => c.player && props.playerId(c.player) === night.twinSuccession?.from);
+  if (evilTwin && !evilTwin.killed && killedMinion) {
     prompts.push([evilTwin, (
       <span>
         {villain?.player && <PromptMessage deliver="prompt" recipient={villain.player} text={`
         ${evilTwin.player} is the Evil Twin and 
-        is taking on the role of your ${minion.role} Minion since they are dead.
+        is taking on the role of your ${killedMinion.role} Minion since they are dead.
         `} />}
         <br /><br />
         <PromptMessage deliver="prompt" text={`
         The Minion is dead!  The Villain, ${villain?.player}, 
         now knows that you are the Evil Twin
-        and you will now have the same powers as the ${minion.role} Minion.
+        and you will now have the same powers as the ${killedMinion.role} Minion.
         `} />
       </span>
     ), undefined]);
@@ -363,7 +367,7 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
   const waitForSavedFromDeath = waitForCleric || waitForHero;
 
   const madMagician = chs.find(c => c.role === 'Mad Magician' && c.player);
-  if (madMagician && props.sharedRoom && heroStoppedVillain(madMagician.player)) {
+  if (madMagician && heroStoppedVillain(madMagician.player)) {
     prompts.push([madMagician, heroResult(madMagician.player)!, undefined]);
   } else if (madMagician && isEligible(madMagician)) {
     if (!minion && !props.sharedRoom) {
@@ -386,13 +390,13 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           <option value={NULL} key={NULL}>Select player</option>
           {players.map(p => <option value={p} key={p}>{p}</option>)}
         </select>
-        <div>{ waitForHero || heroResult(madMagician.player) }</div>
+        {waitForHero}
       </div>
     )]);
   }
 
   const grimReaper = chs.find(c => c.role === 'Grim Reaper' && c.player);
-  if (grimReaper && props.sharedRoom && heroStoppedVillain(grimReaper.player)) {
+  if (grimReaper && heroStoppedVillain(grimReaper.player)) {
     prompts.push([grimReaper, heroResult(grimReaper.player)!, undefined]);
   } else if (grimReaper && isEligible(grimReaper)) {
     if (!minion?.player && !props.sharedRoom) {
@@ -416,44 +420,49 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           {/* Saves represent a skip with the Grim Reaper's own name. */}
           <option value={grimReaper.player} key={grimReaper.player}>{SKIP}</option>
         </select>}
-        <div>{ waitForHero || heroResult(grimReaper.player) }</div>
+        {waitForHero}
       </div>
     )]);
   }
 
   const vampire = chs.find(c => c.role === 'Vampire' && c.player);
-  if (vampire && props.sharedRoom && heroStoppedVillain(vampire.player)) {
-    prompts.push([vampire, heroResult(vampire.player)!, undefined]);
-  } else if (vampire && isEligible(vampire)) {
-    prompts.push([vampire, <PromptMessage deliver="prompt" text={`
-      Respond with two names: 
-      The first name is the player that if they are executed the next day, 
-      they become a Vampire Spawn at the start of the next night.
-      The second name is the player that you kill tonight.
-      This player will still be able to use their ability this night.
-    `} />, (
+  if (vampire && isEligible(vampire)) {
+    const spawnTargets = players.filter(player => night.vampireChoices.spawn.includes(props.playerId(player) ?? ''));
+    const killTargets = players.filter(player => night.vampireChoices.kill.includes(props.playerId(player) ?? ''));
+    const stopped = heroStoppedVillain(vampire.player);
+    const message = [
+      stopped && `${hero?.player} is the Hero. The Hero stopped you from attacking tonight.`,
+      spawnTargets.length > 0 && 'Choose a player to mark. If they are executed tomorrow, they become your Vampire Spawn at the start of the next night.',
+      killTargets.length > 0 && (spawnTargets.length
+        ? 'Choose a different player to kill tonight. This player can still use their ability tonight.'
+        : 'Choose a player to kill tonight. There is no separate player to mark.'),
+      !stopped && !killTargets.length && !spawnTargets.length && 'There are no eligible targets tonight.',
+    ].filter(Boolean).join(' ');
+    prompts.push([vampire, <PromptMessage deliver="prompt" text={message} />, (
       <div className="choice-row">
-        <select
+        {spawnTargets.length > 0 && <select
           className="playerChoice"
           aria-label="Vampire spawn target"
           data-action="spawn"
-          value={props.vampireSpawnChoice ?? NULL}
+          value={spawnTargets.includes(props.vampireSpawnChoice ?? '') ? props.vampireSpawnChoice : NULL}
           onChange={(e) => props.setVampireSpawnChoice(selectPlayer(e))}
         >
-          <option value={NULL} key={NULL}>Select player to spawn</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.vampireChoice} data-sibling-selection={p === props.vampireChoice}>{p}</option>)}
-        </select>
-        <select
+          <option value={NULL} key={NULL}>Select player to mark</option>
+          {spawnTargets.map(p => <option value={p} key={p} disabled={killTargets.length > 0 && p === props.vampireChoice}
+            data-sibling-selection={killTargets.length > 0 && p === props.vampireChoice}>{p}</option>)}
+        </select>}
+        {killTargets.length > 0 && <select
           className="playerChoice"
           aria-label="Vampire kill target"
           data-action="vampire"
-          value={props.vampireChoice ?? NULL}
+          value={killTargets.includes(props.vampireChoice ?? '') ? props.vampireChoice : NULL}
           onChange={(e) => props.setVampireChoice(selectPlayer(e))}
         >
           <option value={NULL} key={NULL}>Select player to kill</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.vampireSpawnChoice} data-sibling-selection={p === props.vampireSpawnChoice}>{p}</option>)}
-        </select>
-        <div>{ waitForHero || heroResult(vampire.player) }</div>
+          {killTargets.map(p => <option value={p} key={p} disabled={spawnTargets.length > 0 && p === props.vampireSpawnChoice}
+            data-sibling-selection={spawnTargets.length > 0 && p === props.vampireSpawnChoice}>{p}</option>)}
+        </select>}
+        {waitForHero}
       </div>
     )]);
   }
@@ -590,6 +599,22 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
         <aside className="workspace-side" aria-label="Night outcomes and roster">
           <section className="panel results-panel" id="night-outcomes" aria-labelledby="deaths-title">
             <div className="panel-heading"><div><h2 id="deaths-title">Night outcomes</h2><p>Review and mark confirmed deaths.</p></div></div>
+            {villain && (night.heroTargetsVillain || props.ignoreHeroAbility) && <div className="night-ruling" role="group" aria-label="Hero ruling">
+              <p>{props.ignoreHeroAbility ? 'The Storyteller is ignoring the Hero’s ability tonight.'
+                : night.heroStopped ? `The Hero stopped ${villain.player} from attacking tonight.`
+                : `The Hero chose ${villain.player}, but their ability is impaired tonight.`}</p>
+              <button type="button" className="button" disabled={!props.toggleHeroAbility} onClick={props.toggleHeroAbility}>
+                {props.ignoreHeroAbility ? 'Restore Hero Ability' : 'Ignore Hero Ability'}
+              </button>
+            </div>}
+            {grimReaper && isEligible(grimReaper) && (night.reaperDayDeath || props.allowReaperAfterDayDeath) &&
+              <div className="night-ruling" role="group" aria-label="Grim Reaper ruling">
+                <p>{props.allowReaperAfterDayDeath ? 'The Storyteller waived the Grim Reaper’s daytime-death restriction tonight.'
+                  : 'Someone died today, so the Grim Reaper cannot attack tonight.'}</p>
+                <button type="button" className="button" disabled={!props.toggleReaperDayDeath} onClick={props.toggleReaperDayDeath}>
+                  {props.allowReaperAfterDayDeath ? 'Restore Day Death Restriction' : 'Allow Grim Reaper Attack'}
+                </button>
+              </div>}
             <div className="result-content" aria-live="polite">{nightWait || results}</div>
           </section>
           {props.sidebar}

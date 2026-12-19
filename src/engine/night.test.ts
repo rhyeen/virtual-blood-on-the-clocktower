@@ -29,6 +29,12 @@ test('resolves a Hero block without a villain choice and rejects a Cleric self-t
   const blocked = resolveNight({ players, traits: [], choices: { hero: 'mage', cleric: 'hero' } });
   expect(blocked.waiting.villain).toBe(false);
   expect(blocked.outcomes).toEqual([]);
+  const override = { players, traits: [], ignoreHeroAbility: true, choices: { hero: 'mage', cleric: 'hero' } };
+  expect(resolveNight(override)).toMatchObject({ heroTargetsVillain: true, heroStopped: false, waiting: { villain: true } });
+  expect(resolveNight({ ...override, choices: { ...override.choices, villain: 'cleric' } }).outcomes)
+    .toMatchObject([{ playerId: 'cleric', dead: true }]);
+  expect(resolveNight({ ...override, ignoreHeroAbility: false, traits: [{ role: 'Drunk', playerId: 'hero' }] }))
+    .toMatchObject({ heroTargetsVillain: true, heroStopped: false, waiting: { villain: true } });
   const failed = resolveNight({ players, traits: [], choices: { hero: 'clinician', villain: 'cleric', cleric: 'cleric' } });
   expect(failed.outcomes[0]).toMatchObject({ playerId: 'cleric', dead: true });
 });
@@ -60,6 +66,11 @@ test('shares prompt eligibility for executed players and nights with a daytime d
   const death = resolveNight({ players, traits: [], choices: { villain: 'oracle' }, dayDeath: true });
   expect(death.waiting.villain).toBe(false);
   expect(death.outcomes).toEqual([]);
+  const exception = { players, traits: [], choices: { villain: 'oracle' }, dayDeath: true, allowReaperAfterDayDeath: true };
+  expect(resolveNight(exception)).toMatchObject({ reaperDayDeath: true, reaperBlockedByDayDeath: false,
+    outcomes: [{ playerId: 'oracle', dead: true }] });
+  expect(resolveNight({ ...exception, players: [...players, person('hero', 'Hero')], choices: { ...exception.choices, hero: 'grim' } }))
+    .toMatchObject({ heroStopped: true, outcomes: [] });
 });
 
 test('adjudicates a Day execution once and carries the Mastermind extension into the following day', () => {
@@ -73,4 +84,26 @@ test('adjudicates a Day execution once and carries the Mastermind extension into
   expect(night.verdict).toBeUndefined();
   expect(resolveDayExecution({ ...day, executed: undefined, mastermindDay: true }).verdict).toBe('good');
   expect(resolveDayExecution({ ...day, executed: 'oracle', mastermindDay: true }).verdict).toBe('evil');
+});
+
+test('resolves the Vampire’s mark independently from a kill and rejects dead, duplicate and impaired selections', () => {
+  const players = [person('vampire', 'Vampire', 'villain'), person('hero', 'Hero'), person('oracle', 'Oracle'),
+    person('spawn', 'Vampire Spawn', 'minion', true), person('twin', 'Evil Twin', 'outsiderEvil')];
+  const choices = { spawn: 'oracle', villain: 'hero', hero: 'oracle' };
+  const night = { players, choices, traits: [] };
+  const resolved = resolveNight(night);
+  expect(resolved.vampireMark).toEqual({ vampireId: 'vampire', targetId: 'oracle' });
+  expect(resolved.outcomes).toMatchObject([{ playerId: 'hero', dead: true }]);
+  expect(resolved.twinSuccession).toBeUndefined();
+  expect(resolveNight({ ...night, choices: { ...choices, hero: 'vampire' } })).toMatchObject({
+    heroStopped: true, vampireMark: resolved.vampireMark, outcomes: [], waiting: { villain: false },
+  });
+  expect(resolveNight({ ...night, choices: { ...choices, spawn: 'hero' } })).toMatchObject({ outcomes: [], waiting: { villain: true } });
+  expect(resolveNight({ ...night, choices: { ...choices, spawn: 'spawn' } }).vampireMark).toBeUndefined();
+  expect(resolveNight({ ...night, traits: [{ role: 'Drunk', playerId: 'vampire' }] })).toMatchObject({ vampireMark: undefined, outcomes: [] });
+  expect(resolveNight({ ...night, skipped: ['vampire'] }).vampireMark).toBeUndefined();
+  expect(resolveNight({ ...night, deadAtStart: ['hero', 'spawn', 'twin'], choices: { villain: 'oracle' } })).toMatchObject({
+    vampireChoices: { kill: ['oracle'], spawn: [] }, waiting: { villain: false },
+    outcomes: [{ playerId: 'oracle', dead: true }],
+  });
 });

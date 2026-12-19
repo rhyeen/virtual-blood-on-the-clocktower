@@ -5,7 +5,8 @@
  * spy?: string, fortuneTeller?: string[], hero?: string, cleric?: string, villain?: string, spawn?: string, assassin?: string,
  * ravenkeeper?: string, bedmaker?: string[] }} NightChoices
  * @typedef {{ players: NightPlayer[], traits: NightTrait[], choices: NightChoices, deadAtStart?: string[], skipped?: string[],
- * assassinUsed?: boolean, luckyUsedBy?: string[], grimSurvivedBy?: string[], mastermindDay?: boolean, dayDeath?: boolean, executionResolved?: boolean }} NightInput
+ * assassinUsed?: boolean, luckyUsedBy?: string[], grimSurvivedBy?: string[], mastermindDay?: boolean, dayDeath?: boolean, executionResolved?: boolean,
+ * ignoreHeroAbility?: boolean, allowReaperAfterDayDeath?: boolean }} NightInput
  * @typedef {{ playerId: string, causes: string[], dead: boolean, publicDead: boolean }} Outcome
  */
 
@@ -30,6 +31,12 @@ export function resolveDayExecution({ players, traits, executed, poisoned, grimS
   const died = !!target && !secretlySurvives;
   return { target, died, secretlySurvives,
     ...executionVerdict(died, !!target && has(target.id, 'Saint'), target?.type === 'villain', mastermind, mastermindDay) };
+}
+
+/** @param {NightPlayer[]} players @param {string | undefined} vampireId @param {Set<string>} deaths */
+export function vampireTargets(players, vampireId, deaths) {
+  const kill = players.filter(player => player.role && player.id !== vampireId && !deaths.has(player.id));
+  return { kill: kill.map(player => player.id), spawn: kill.filter(player => player.type !== 'minion' && player.type !== 'villain').map(player => player.id) };
 }
 
 /** @param {NightInput} input */
@@ -70,16 +77,31 @@ export function resolveNight(input) {
   const assassin = byRole.get('Assassin');
   const townguard = byRole.get('Townguard');
   const ravenkeeper = byRole.get('Ravenkeeper');
-  const heroStopped = !!villain && effective(hero) && choices.hero === villain.id;
-  const reaperBlockedByDayDeath = !!(input.dayDeath || (!input.executionResolved && choices.executed));
+  const heroTargetsVillain = !!villain && eligible(villain) && canAct(hero) && choices.hero === villain.id;
+  const heroStopped = heroTargetsVillain && effective(hero) && !input.ignoreHeroAbility;
+  const reaperDayDeath = !!(input.dayDeath || (!input.executionResolved && choices.executed));
+  const reaperBlockedByDayDeath = reaperDayDeath && !input.allowReaperAfterDayDeath;
   const villainCanAct = canAct(villain) && !heroStopped && !input.mastermindDay && !(villain?.role === 'Grim Reaper' && reaperBlockedByDayDeath);
+  const isVampire = villain?.role === 'Vampire';
+  const targets = vampireTargets(players, villain?.id, deadAtStart);
+  const vampireCanKill = isVampire && eligible(villain) && !heroStopped && targets.kill.length > 0;
+  // When there is only one possible target, a Vampire who can kill has no separate mark to choose.
+  const vampireCanMark = isVampire && eligible(villain) && targets.spawn.length > 0 && (!vampireCanKill || targets.kill.length > 1);
+  const validVampireKill = vampireCanKill && targets.kill.includes(choices.villain ?? '') &&
+    (!vampireCanMark || choices.villain !== choices.spawn);
+  const validVampireMark = vampireCanMark && targets.spawn.includes(choices.spawn ?? '') &&
+    (!vampireCanKill || choices.spawn !== choices.villain);
+  const vampireMark = villain && choices.spawn && validVampireMark && effective(villain) ? { vampireId: villain.id, targetId: choices.spawn } : undefined;
+  const villainAbilityUsed = isVampire ? validVampireKill || validVampireMark
+    : villainCanAct && choices.villain && !(villain?.role === 'Grim Reaper' && villain.id === choices.villain);
   const assassinCanAct = canAct(assassin) && !input.assassinUsed;
   const waiting = {
     poisoner: canAct(poisoner) && !choices.poisoner,
     bard: canAct(bard) && (!bardTargets || !bardRuled),
     hero: canAct(hero) && !choices.hero,
     cleric: canAct(cleric) && !choices.cleric,
-    villain: villainCanAct && (!choices.villain || (villain?.role === 'Vampire' && !choices.spawn)),
+    villain: isVampire ? canAct(villain) && ((vampireCanKill && !validVampireKill) || (vampireCanMark && !validVampireMark))
+      : villainCanAct && !choices.villain,
     assassin: assassinCanAct && !choices.assassin,
   };
 
@@ -134,6 +156,7 @@ export function resolveNight(input) {
   if (choices.executed && !input.executionResolved) kill(choices.executed, 'Executed Today', 'execution');
   let magicianSuccession;
   if (villainCanAct && effective(villain) && choices.villain &&
+    (!isVampire || validVampireKill) &&
     !(villain?.role === 'Grim Reaper' && choices.villain === villain.id)) {
     if (kill(choices.villain, 'Killed by Villain', 'villain')) {
       const grandparent = byRole.get('Grandparent');
@@ -150,7 +173,8 @@ export function resolveNight(input) {
   if (spentAssassinTarget) kill(spentAssassinTarget, 'Assassinated', 'assassin');
 
   const ravenDeath = ravenkeeper && choices.executed !== ravenkeeper.id && outcomes.get(ravenkeeper.id)?.dead;
-  const minion = players.find(player => player.type === 'minion');
+  // Spawns begin as dead Minions. Their earlier execution did not kill them as Minions.
+  const minion = players.find(player => player.type === 'minion' && player.role !== 'Vampire Spawn');
   const twin = byRole.get('Evil Twin');
   const twinSuccession = minion && twin && deadAtStart.has(minion.id) && effective(twin) ? { from: minion.id, to: twin.id } : undefined;
   const abilityUsed = new Set();
@@ -160,8 +184,7 @@ export function resolveNight(input) {
       Gravekeeper: choices.executed, 'Fortune Teller': validPair(choices.fortuneTeller), Hero: choices.hero,
       Cleric: choices.cleric && choices.cleric !== player.id, Dreamer: true, Bedmaker: validPair(choices.bedmaker), Assassin: spentAssassin,
     };
-    if (effective(player) && (player.type === 'villain' ? villainCanAct && choices.villain &&
-      !(player.role === 'Grim Reaper' && player.id === choices.villain) : assess[/** @type {keyof typeof assess} */ (player.role)])) abilityUsed.add(player.id);
+    if (effective(player) && (player.type === 'villain' ? villainAbilityUsed : assess[/** @type {keyof typeof assess} */ (player.role)])) abilityUsed.add(player.id);
   }
   if (ravenDeath && ravenkeeper && choices.ravenkeeper && !temporary(ravenkeeper.id) && !has(ravenkeeper.id, 'Drunk')) abilityUsed.add(ravenkeeper.id);
   if (twinSuccession) abilityUsed.add(twinSuccession.to);
@@ -169,7 +192,8 @@ export function resolveNight(input) {
   const executionDied = !!(choices.executed && outcomes.get(choices.executed)?.dead);
   const legacyVerdict = input.executionResolved ? {} : executionVerdict(executionDied, has(choices.executed, 'Saint'),
     villain?.id === choices.executed, effective(mastermind), !!input.mastermindDay);
-  return { outcomes: [...outcomes.values()], waiting, heroStopped, villainCanAct: !!villainCanAct, reaperBlockedByDayDeath,
+  return { outcomes: [...outcomes.values()], waiting, heroTargetsVillain, heroStopped, villainCanAct: !!villainCanAct, reaperDayDeath, reaperBlockedByDayDeath,
+    vampireMark, vampireChoices: { kill: vampireCanKill ? targets.kill : [], spawn: vampireCanMark ? targets.spawn : [] },
     eligiblePlayers: players.filter(eligible).map(player => player.id),
     poisoned, bardHasTargets: !!bardTargets, bardDrunkOptions, bardRuled, impaired: players.filter(p => temporary(p.id) || has(p.id, 'Drunk')).map(p => p.id),
     assassinUsed: !!input.assassinUsed || spentAssassin, luckyUsedBy: [...luckyUsed], grimSurvivedBy: [...grimSurvived],

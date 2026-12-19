@@ -285,6 +285,11 @@ select { max-width: 100%; }
 .day-vote-status { padding: 0 14px 12px; }
 .execution-game-over { margin: 0 14px 14px; padding: 12px 14px; border-radius: 8px; background: #c62030; color: #fff; overflow-wrap: anywhere; }
 .execution-game-over h3 { font-size: 18px; margin-bottom: 3px; }
+.vampire-note { padding: 10px 14px; border: 1px solid var(--line-soft); border-radius: 8px; overflow-wrap: anywhere; }
+.vampire-note p { margin-top: 4px; }
+.day-layout .vampire-note { margin: 0 14px 14px; }
+.phase-view > .vampire-note { margin-bottom: 12px; }
+.night-ruling { display: grid; justify-items: start; gap: 8px; padding: 0 14px 14px; }
 .town-vote { padding: 9px 12px; margin: 8px 0; }
 .night-layout .workspace-side { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; scrollbar-width: thin; }
 .night-alert { color: var(--rose); border: 1px solid #734652; border-radius: 8px; background: #332431; padding: 9px 12px; font-size: 15px; }
@@ -598,7 +603,8 @@ select { max-width: 100%; }
 .role-detail-lead { display: flex; align-items: center; gap: 8px; color: var(--tone); font-size: 13px; font-weight: 650; }
 .opening-details { border-top: 1px solid var(--line-soft); padding-top: 10px; }
 .opening-details h3 { font-size: 14px; }
-.assigned-role-message > strong { display: block; margin-bottom: 8px; font-size: 1.2rem; }
+.assigned-role-message { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.assigned-identity { display: flex; align-items: center; gap: 6px; }
 
 .player-dialog { width: min(540px, calc(100% - 24px)); max-height: min(85vh, 760px); max-height: min(85dvh, 760px); padding: 0; border: 1px solid var(--line); border-radius: 15px; background: var(--panel); color: var(--text); box-shadow: 0 16px 55px #100c175c; overscroll-behavior: contain; }
 .player-dialog::backdrop { background: #110d22a6; }
@@ -613,6 +619,9 @@ select { max-width: 100%; }
 .roster-role-details, .roster-trait-details > div { display: grid; gap: 6px; }
 .dialog-actions { display: flex; justify-content: flex-end; padding-top: 4px; }
 .dialog-actions .button { min-height: 44px; }
+.night-death-list { margin: 0; padding-inline-start: 20px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.night-death-list small { display: block; color: var(--muted); }
+.night-death-actions { flex-wrap: wrap; gap: 6px; }
 .roster-dialog-actions { flex-wrap: wrap; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
 .message-prompt, .player-choices, .direct-compose, .direct-response, .message-monitor { display: grid; gap: 9px; }
 .message-alert { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--gold); font-size: 12px; font-weight: 700; }

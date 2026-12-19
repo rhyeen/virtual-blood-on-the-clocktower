@@ -1,13 +1,14 @@
 import { FunctionComponent, ReactElement, useCallback, useEffect, useRef, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
-import { resolveDayExecution, resolveNight } from '../engine/night';
+import { resolveDayExecution, resolveNight, vampireTargets } from '../engine/night';
 import { DayState, emptyDay } from '../engine/day';
 import { newPlayer, PlayerState } from '../engine/players';
 import { Credentials, FinalResults, GamePhase, GmRoom, Phase, phaseTitle, RecordedAction, roomPath, roomRequest, Seat } from '../rooms/api';
-import { expectsChoiceResult, PromptAttempt, PromptDetails, PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
+import { expectsChoiceResult, matchesPromptActions, PromptAttempt, PromptDetails, PromptProgress, PromptStep, promptKey, releasedDelivery } from '../rooms/delivery';
 import { StorytellerMessageAlert, StorytellerMessages } from '../rooms/DirectMessages';
 import { CreateRoom, GmRoomSettings } from '../rooms/GmControls';
 import { PhaseIndicator } from '../rooms/PhaseIndicator';
+import { PlayerDialog } from '../rooms/PlayerDialog';
 import { PromptQueue, ResultTarget } from '../rooms/PromptQueue';
 import { useRoomPublisher } from '../rooms/useRoom';
 import { localGameKey, NightConfirmation, parseGameSave, RoleHandoff } from '../utils/gameSave';
@@ -39,10 +40,10 @@ export const allCharacters: Character[] = [
   new Character('Poisoner', true, 'minion'),
   new Character('Spy', true, 'minion'),
   new Character('Assassin', true, 'minion'),
-  new Character('Vampire Spawn', false, 'minion'),
+  new Character('Vampire Spawn', true, 'minion'),
   new Character('Mad Magician', true, 'villain'),
   new Character('Grim Reaper', true, 'villain'),
-  new Character('Vampire', false, 'villain'),
+  new Character('Vampire', true, 'villain'),
   new Character('Cleric', true, 'outsiderGood'),
   new Character('Bard', true, 'outsiderGood'),
   new Character('Slayer', true, 'outsiderGood'),
@@ -91,6 +92,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const [ poisonerChoice, setPoisonerChoice ] = useState<PlayerUndef>(undefined);
   const [ spyChoice, setSpyChoice ] = useState<PlayerUndef>(undefined);
   const [ heroChoice, setHeroChoice ] = useState<PlayerUndef>(undefined);
+  const [ignoreHeroAbility, setIgnoreHeroAbility] = useState(false);
+  const [allowReaperAfterDayDeath, setAllowReaperAfterDayDeath] = useState(false);
   const [ clericChoice, setClericChoice ] = useState<PlayerUndef>(undefined);
   const [ madMagicianChoice, setMadMagicianChoice ] = useState<PlayerUndef>(undefined);
   const [ grimReaperChoice, setGrimReaperChoice ] = useState<PlayerUndef>(undefined);
@@ -108,6 +111,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const finalResults = online?.room.finalResults ?? publishedResults;
   const [offlineDeadAtStart, setOfflineDeadAtStart] = useState<string[]>();
   const [nightConfirmations, setNightConfirmations] = useState<NightConfirmation[]>([]);
+  const [reviewNightDeaths, setReviewNightDeaths] = useState(false);
   const [dayStartedWithDeaths, setDayStartedWithDeaths] = useState<string[]>();
   const [roleHandoff, setRoleHandoff] = useState<RoleHandoff>();
   const [restoreError, setRestoreError] = useState('');
@@ -299,6 +303,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     return { id: player.id, name: player.name, dead: player.dead, role: character?.role, type: character?.type, good: character?.isGood ?? false };
   });
   const actualDeaths = playerStates.filter(player => player.dead).map(player => player.id);
+  const vampire = enginePlayers.find(player => player.role === 'Vampire');
+  const openingSpawnTargets = vampire ? vampireTargets(enginePlayers, vampire.id, new Set(actualDeaths)).spawn : [];
   const startDeaths = promptProgress.deadAtStart?.map(key => idFor(key) ?? key);
   const nightInput = {
     players: enginePlayers, traits: traits.flatMap(trait => {
@@ -317,11 +323,17 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       fortuneTeller: idsFor(fortuneTellerChoices), hero: idFor(heroChoice), cleric: idFor(clericChoice), spawn: idFor(vampireSpawnChoice),
       villain: idFor(madMagicianChoice ?? grimReaperChoice ?? vampireChoice), assassin: idFor(assassinChoice),
       ravenkeeper: idFor(ravenkeeperChoice), bedmaker: idsFor(bedmakerChoices) },
-    assassinUsed, luckyUsedBy: luckyUsedBy.map(key => idFor(key) ?? key), grimSurvivedBy, mastermindDay, executionResolved: day.closed,
+    assassinUsed, ignoreHeroAbility, allowReaperAfterDayDeath, luckyUsedBy: luckyUsedBy.map(key => idFor(key) ?? key), grimSurvivedBy,
+    mastermindDay, executionResolved: day.closed,
     dayDeath: !!dayStartedWithDeaths && ((online ? startDeaths : offlineDeadAtStart) ?? actualDeaths)
       .some(id => !dayStartedWithDeaths.includes(id)),
   };
   const night = resolveNight(nightInput);
+  const unconfirmedNightDeaths = live.phase === 'night' && !Object.values(night.waiting).some(Boolean)
+    ? night.outcomes.flatMap(outcome => {
+      const player = playerStates.find(entry => entry.id === outcome.playerId);
+      return player && outcome.publicDead && !player.publicDead ? [{ player, outcome }] : [];
+    }) : [];
   useEffect(() => {
     if (live.phase !== 'night' || !nightConfirmations.length) return;
     const invalidated = nightConfirmations.filter(mark => !night.outcomes.some(outcome => outcome.playerId === mark.id &&
@@ -343,21 +355,39 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     clearRoleChoice(replaced.role);
     advanceAssignment(inherited.player, replaced.player);
     setCharacters(current => current.map(character => {
-      if (character.role === inherited.role) return character.withAssignment(replaced.player, replaced);
-      if (character.role === replaced.role) return character.withAssignment();
+      if (character.role === inherited.role && character.player === inherited.player) return character.withAssignment(replaced.player, replaced);
+      if (character.role === replaced.role && character.player === replaced.player) return character.withAssignment();
       return character;
     }));
   };
-  const commitNight = () => {
+  const convertVampireSpawn = (playerId: string) => {
+    const replaced = characters.find(character => idFor(character.player) === playerId);
+    if (!replaced?.player) return;
+    clearRoleChoice(replaced.role);
+    advanceAssignment(replaced.player);
+    setCharacters(current => {
+      const vacant = current.findIndex(character => character.role === 'Vampire Spawn' && character.unused);
+      const slot = current[vacant] ?? new Character('Vampire Spawn', true, 'minion');
+      const spawn = slot.withAssignment(replaced.player);
+      const updated = current.map((character, index) => index === vacant ? spawn
+        : character.role === replaced.role && character.player === replaced.player ? character.withAssignment() : character);
+      if (vacant < 0) {
+        spawn.randomNumber = 1 + Math.max(0, ...[...current, ...traits].map(entry => entry.randomNumber));
+        updated.push(spawn);
+      }
+      return updated;
+    });
+  };
+  const commitNight = (playersAtEnd = playerStates) => {
     if (online && live.phase !== 'night') return;
     setAssassinUsed(night.assassinUsed);
     setLuckyUsedBy(night.luckyUsedBy);
     setGrimSurvivedBy(current => Array.from(new Set([...current, ...night.grimSurvivedBy.filter(id =>
-      playerStates.some(player => player.id === id && player.publicDead && !player.dead))])));
-    if (night.magicianSuccession && playerStates.some(player => player.id === night.magicianSuccession?.from && player.dead)) {
+      playersAtEnd.some(player => player.id === id && player.publicDead && !player.dead))])));
+    if (night.magicianSuccession && playersAtEnd.some(player => player.id === night.magicianSuccession?.from && player.dead)) {
       handoffRole(night.magicianSuccession.from, night.magicianSuccession.to);
     }
-    const executed = stateFor(executedToday);
+    const executed = playersAtEnd.find(player => player.id === idFor(executedToday));
     const confirmedExecution = executed?.dead && night.outcomes.some(outcome => outcome.playerId === executed.id &&
       outcome.dead && outcome.causes.includes('Executed Today'));
     const verdict = day.closed ? undefined : mastermindDay ? (confirmedExecution ? 'evil' : 'good') : confirmedExecution ? night.verdict : undefined;
@@ -389,6 +419,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       poisonerChoice,
       spyChoice,
       heroChoice,
+      ignoreHeroAbility,
+      allowReaperAfterDayDeath,
       clericChoice,
       madMagicianChoice,
       grimReaperChoice,
@@ -425,6 +457,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     setPoisonerChoice(json.poisonerChoice);
     setSpyChoice(json.spyChoice);
     setHeroChoice(json.heroChoice);
+    setIgnoreHeroAbility(json.ignoreHeroAbility);
+    setAllowReaperAfterDayDeath(json.allowReaperAfterDayDeath);
     setClericChoice(json.clericChoice);
     setMadMagicianChoice(json.madMagicianChoice);
     setGrimReaperChoice(json.grimReaperChoice);
@@ -511,7 +545,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       const owner = playerStates.find(player => player.id === answer.playerId || playerNameKey(player.name) === playerNameKey(answer.name));
       if (answer.assignmentVersion !== undefined && owner?.assignmentVersion !== answer.assignmentVersion) continue;
       const attempt = promptProgress.attempts?.[JSON.stringify([answer.role, owner?.name ?? answer.name])];
-      if (attempt && (attempt.manual || attempt.version !== answer.promptVersion)) continue;
+      if (attempt && (attempt.manual || attempt.reset || attempt.version !== answer.promptVersion)) continue;
       const target = characters.find(character => character.player?.trim().toLowerCase() === answer.value.toLowerCase());
       if (!target?.player) continue;
       selectAction(answer.action, target.player);
@@ -527,6 +561,9 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const steps = publishingPhase && queueReady ? liveDelivery.steps : [];
   const progress: PromptProgress = promptProgress.turn === live.turn ? promptProgress : { turn: live.turn, sent: [], skipped: [] };
   const entries = releasedDelivery(steps, progress);
+  const conversion = live.phase === 'night' ? day.vampireConversion : undefined;
+  const convertedPlayer = playerStates.find(player => player.id === conversion?.targetId);
+  const convertingVampire = playerStates.find(player => player.id === conversion?.vampireId);
   const delivery = players.map(character => {
     const entry = entries.find(item => item.name === character.player);
     const messages = [...(entry?.messages ?? [])];
@@ -536,6 +573,14 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       }
       if (roleHandoff.villain && character.player === roleHandoff.villain && character.type === 'villain') {
         messages.unshift(`${roleHandoff.player} is now your ${roleHandoff.role} Minion.`);
+      }
+    }
+    if (convertedPlayer && convertingVampire) {
+      if (character.role === 'Vampire Spawn' && idFor(character.player) === convertedPlayer.id) {
+        messages.unshift(`You are now a Vampire Spawn because the town executed you after the Vampire marked you. ${convertingVampire.name} is your Vampire. You are on the evil team, remain dead, and keep your current final vote status.`);
+      }
+      if (character.role === 'Vampire' && idFor(character.player) === convertingVampire.id) {
+        messages.unshift(`${convertedPlayer.name} was executed after you marked them. They are now your Vampire Spawn and know you are the Vampire. They remain dead and are on your team.`);
       }
     }
     return { name: character.player!, role: character.role, messages, actions: entry?.actions ?? [], ...(entry?.runs && { runs: entry.runs }) };
@@ -588,7 +633,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     const result = results.find(({ reply }) => stepMatches(step, reply.name, reply.role));
     if (result?.reply.expectsResult && !result.reply.result) return false;
     if (!attempt) return !!progress.legacy || progress.sent.includes(step.id);
-    if (attempt.choice !== !!step.canSendChoice) return false;
+    if (attempt.reset || !matchesPromptActions(attempt, step)) return false;
     if (attempt.manual) return true;
     if (attempt.choice) return receipts.some(receipt => receipt.promptKey === step.id && receipt.promptVersion === attempt.version && receipt.status === 'answered');
     return attempt.messages.filter(message => message.text.trim()).every(message => receipts.some(receipt =>
@@ -596,13 +641,38 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   };
   const transitionReady = ready && (!online || synced.settled);
   const canFinish = transitionReady && (!online || (queueReady && !removingPlayer && steps.every(promptComplete)));
+  const canOverrideNight = transitionReady && (!online || (live.phase === 'night' && queueReady));
+  const toggleVillainRuling = (toggle: React.Dispatch<React.SetStateAction<boolean>>) => {
+    const villain = characters.find(character => character.type === 'villain' && character.player);
+    if (!villain || !canOverrideNight) return;
+    toggle(current => !current);
+    clearRoleChoice(villain.role);
+    if (!online) return;
+    const id = promptKey(villain);
+    setPromptProgress(current => {
+      const done = { ...current.done };
+      delete done[id];
+      return { ...current, done, sent: current.sent.filter(key => key !== id), skipped: current.skipped.filter(key => key !== id),
+        attempts: { ...current.attempts, [id]: { version: (current.attempts?.[id]?.version ?? 0) + 1, messages: [], reset: true } } };
+    });
+  };
   const changePhase = (phase: Phase, deaths = actualDeaths, skipNight = false) => {
     const turn = live.turn + 1;
     if (live.phase === 'opening' && phase !== 'opening') setFinishedOpening(true);
     if (phase === 'day') {
+      const openingTargetId = idFor(vampireSpawnChoice);
+      const openingMark = live.phase === 'opening' && vampire && openingTargetId && openingSpawnTargets.includes(openingTargetId) &&
+        !characters.some(character => character.type === 'minion' && character.player) &&
+        !nightInput.skipped.includes(vampire.id) && !nightInput.traits.some(trait => trait.playerId === vampire.id && trait.role === 'Drunk')
+        ? { vampireId: vampire.id, targetId: openingTargetId } : undefined;
+      const mark = live.phase === 'night' ? night.vampireMark : openingMark;
+      const owner = playerStates.find(player => player.id === mark?.vampireId);
       setDayStartedWithDeaths(deaths);
-      setDay({ ...emptyDay, poisoned: live.phase === 'night' ? night.poisoned : undefined });
+      setDay({ ...emptyDay, poisoned: live.phase === 'night' ? night.poisoned : undefined,
+        vampireMark: mark && owner && !deaths.includes(owner.id) && !deaths.includes(mark.targetId)
+          ? { ...mark, assignmentVersion: owner.assignmentVersion } : undefined });
       setExecutedToday(undefined);
+      setVampireSpawnChoice(undefined);
     }
     const deadAtStart = phase === 'night' ? deaths : undefined;
     if (deadAtStart) {
@@ -616,16 +686,39 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     setPromptProgress({ turn, sent: [], skipped: [], deadAtStart });
     seenAnswers.current.clear();
   };
-  const resolveNightAndClearChoices = () => {
-    commitNight();
+  const resolveNightAndClearChoices = (playersAtEnd = playerStates) => {
+    commitNight(playersAtEnd);
+    setIgnoreHeroAbility(false);
+    setAllowReaperAfterDayDeath(false);
     [setDrunkFromBardChoice, setPoisonerChoice, setSpyChoice, setHeroChoice, setClericChoice, setMadMagicianChoice,
       setGrimReaperChoice, setVampireSpawnChoice, setVampireChoice, setAssassinChoice, setRavenkeeperChoice]
       .forEach(setChoice => setChoice(undefined));
     [setBardChoices, setFortuneTellerChoices, setBedmakerChoices].forEach(setChoice => setChoice([undefined, undefined]));
   };
+  const finishNight = (recordDeaths: boolean) => {
+    if (!canFinish || live.phase !== 'night') return;
+    const deaths = new Map(recordDeaths ? unconfirmedNightDeaths.map(({ outcome }) => [outcome.playerId, outcome]) : []);
+    const playersAtEnd = deaths.size ? playerStates.map(player => {
+      const outcome = deaths.get(player.id);
+      return outcome ? { ...player, dead: outcome.dead, publicDead: outcome.publicDead } : player;
+    }) : playerStates;
+    if (deaths.size) setPlayerStates(playersAtEnd);
+    resolveNightAndClearChoices(playersAtEnd);
+    changePhase('day', playersAtEnd.filter(player => player.dead).map(player => player.id));
+    setReviewNightDeaths(false);
+  };
   const dayPlayers = playerStates;
   const execution = dayPlayers.find(player => player.id === day.execution && !player.publicDead);
   const dayActive = live.phase === 'day' && !day.closed && !winner;
+  const vampireMark = day.vampireMark;
+  const markingVampire = dayPlayers.find(player => player.id === vampireMark?.vampireId && player.id === vampire?.id &&
+    !player.dead && player.assignmentVersion === vampireMark?.assignmentVersion);
+  const livingSpawnTargets = markingVampire ? vampireTargets(enginePlayers, markingVampire.id, new Set(actualDeaths)).spawn : [];
+  const markedPlayer = markingVampire && dayPlayers.find(player => player.id === vampireMark?.targetId &&
+    !player.publicDead && livingSpawnTargets.includes(player.id));
+  const dayExecution = resolveDayExecution({ ...nightInput, executed: execution?.id, poisoned: day.poisoned });
+  const markedExecution = !!markedPlayer && dayExecution.target?.id === markedPlayer.id;
+  const createsSpawn = markedExecution && dayExecution.died && !dayExecution.verdict && !!dayExecution.target?.role;
   const recordAccusation = (accuserId: string, accusedId: string) => {
     const accuser = dayPlayers.find(player => player.id === accuserId && !player.publicDead);
     const accused = dayPlayers.find(player => player.id === accusedId);
@@ -644,10 +737,12 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   };
   const finishDay = () => {
     if (!dayActive || !transitionReady) return;
-    const result = resolveDayExecution({ ...nightInput, executed: execution?.id, poisoned: day.poisoned });
+    const result = dayExecution;
     const target = result.target;
     const gameOverReason = result.verdict === 'good' || result.verdict === 'evil' ? result.reason : undefined;
-    setDay(current => ({ ...current, activeVote: undefined, closed: true,
+    const vampireConversion = createsSpawn && markingVampire && target?.role
+      ? { vampireId: markingVampire.id, targetId: target.id, previousRole: target.role } : undefined;
+    setDay(current => ({ ...current, activeVote: undefined, closed: true, vampireConversion,
       executed: target ? { id: target.id, name: target.name, role: target.role, gameOverReason } : undefined }));
     setExecutedToday(undefined);
     if (target) {
@@ -660,6 +755,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
       return;
     }
     if (result.verdict === 'last-day') setMastermindDay(true);
+    if (vampireConversion) convertVampireSpawn(vampireConversion.targetId);
     changePhase('night', result.died && target ? [...actualDeaths, target.id] : actualDeaths, result.verdict === 'last-day');
   };
   const sendStep = (step: PromptStep, messages: PromptAttempt['messages'], manual = false) => {
@@ -671,7 +767,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     }
     setPromptProgress(current => {
       const previous = current.attempts?.[step.id];
-      const next: PromptAttempt = { version: (previous?.version ?? 0) + 1, manual, choice,
+      const next: PromptAttempt = { version: (previous?.version ?? 0) + 1, manual, choice, actions: choice ? Object.keys(step.selections) : undefined,
         messages: messages.map(message => ({ ...message, text: message.text.trim() })) };
       const done = { ...current.done };
       delete done[step.id];
@@ -805,6 +901,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
           {split && <div className="split-roster">{rosterPanel}</div>}
           {screen === 'players' && rosterPanel}
           {screen === 'day' && <DayScreen key={live.turn} day={day} players={dayPlayers} active={dayActive}
+            vampireInPlay={!!vampire} markedPlayer={markedPlayer?.name} markedExecution={markedExecution} createsSpawn={createsSpawn}
             finalDay={mastermindDay && dayActive} onAccuse={recordAccusation} onVote={changeDayVote}
             onRemoveAccusation={id => setDay(current => ({ ...current, accusations: current.accusations.filter(entry => entry.accuserId !== id || entry.voted) }))}
             onExecution={id => setDay(current => ({ ...current, execution: id }))}
@@ -816,7 +913,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
               characters={characters}
               bluffChoices={bluffChoices}
               updateBluff={updateBluff}
-              resendBluffs={live.phase !== 'opening' && sendBluffs && villainPhone ? { key: JSON.stringify([villainPhone.id, bluffRoles.map(character => character.role)]),
+              resendBluffs={(live.phase === 'day' || live.phase === 'night') && sendBluffs && villainPhone ? { key: JSON.stringify([villainPhone.id, bluffRoles.map(character => character.role)]),
                 disabled: !bluffsReady, toPhone: () => sendBluffs(villainPhone) } : undefined}
               sharedRoom={!!online}
               delivery={live.phase === 'opening' ? deliveryProps : undefined}
@@ -833,17 +930,32 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
               setTownguardChoices={setTownguardChoices}
               fortuneTellerChoice={fortuneTellerRegisterChoice}
               setFortuneTellerChoice={setFortuneTellerRegisterChoice}
+              vampireSpawnChoice={vampireSpawnChoice}
+              setVampireSpawnChoice={setVampireSpawnChoice}
+              vampireTargets={enginePlayers.filter(player => openingSpawnTargets.includes(player.id)).map(player => player.name)}
+              openingComplete={openingComplete}
             /></div>
           }
           {(screen === 'atNight' || live.phase === 'night') &&
-            <div hidden={screen !== 'atNight'} className="phase-view"><AtNightScreen
+            <div hidden={screen !== 'atNight'} className="phase-view">
+            {conversion && convertedPlayer && convertingVampire && <section className="panel vampire-note" aria-label="Vampire Spawn conversion">
+              <h2>Vampire Spawn conversion</h2>
+              <p><strong>{convertedPlayer.name}</strong> changed from {conversion.previousRole} to Vampire Spawn after the execution. They remain dead and are now on the evil team.</p>
+              <p>{online ? `Private notices go to ${convertedPlayer.name} and ${convertingVampire.name} when their phones are approved.`
+                : `Privately tell ${convertedPlayer.name} they are a Vampire Spawn and that ${convertingVampire.name} is their Vampire. Tell ${convertingVampire.name} who joined them.`}</p>
+            </section>}
+            <AtNightScreen
               characters={characters}
               traits={traits}
               sidebar={screen === 'atNight' ? sidebar : <></>}
               sharedRoom={!!online}
               delivery={live.phase === 'night' ? deliveryProps : undefined}
-              onResetNight={!online && live.phase === 'lobby' ? resolveNightAndClearChoices : undefined}
+              onResetNight={!online && live.phase === 'lobby' ? () => resolveNightAndClearChoices() : undefined}
               night={night} playerId={idFor} isPublicDead={name => !!stateFor(name)?.publicDead}
+              ignoreHeroAbility={ignoreHeroAbility}
+              toggleHeroAbility={canOverrideNight ? () => toggleVillainRuling(setIgnoreHeroAbility) : undefined}
+              allowReaperAfterDayDeath={allowReaperAfterDayDeath}
+              toggleReaperDayDeath={canOverrideNight ? () => toggleVillainRuling(setAllowReaperAfterDayDeath) : undefined}
               confirmOutcome={(id, dead, publicDead) => {
                 if (!online && live.phase === 'lobby' && !offlineDeadAtStart) setOfflineDeadAtStart(actualDeaths);
                 const player = playerStates.find(entry => entry.id === id);
@@ -906,15 +1018,39 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
             hint={execution ? `Execution · ${execution.name}` : 'No execution selected.'} onFinish={finishDay} />}
           {live.phase === 'night' && <PhaseFinishBar phase="night" disabled={!canFinish}
             hint={canFinish ? 'Review the night outcomes before continuing to Day.' : 'Complete the night actions to continue.'}
-            onFinish={() => { resolveNightAndClearChoices(); changePhase('day'); }} />}
+            onFinish={() => {
+              if (unconfirmedNightDeaths.length) setReviewNightDeaths(true);
+              else finishNight(false);
+            }} />}
         </>}
         </>}
       </main>
+      {reviewNightDeaths && live.phase === 'night' && !finalResults && <PlayerDialog title="Confirm night deaths?"
+        close={() => setReviewNightDeaths(false)} closeLabel="Review outcomes">
+        {unconfirmedNightDeaths.length ? <>
+          <p>These players were flagged for death. Do you want to record their deaths before starting Day?</p>
+          <ul className="night-death-list">
+            {unconfirmedNightDeaths.map(({ player, outcome }) => <li key={player.id}>
+              <strong>{player.name}</strong>
+              <small>{outcome.causes.join(' · ')}</small>
+            </li>)}
+          </ul>
+          <div className="dialog-actions night-death-actions">
+            <button type="button" className="button" disabled={!canFinish} onClick={() => finishNight(false)}>Leave alive and continue</button>
+            <button type="button" className="button button-accent" disabled={!canFinish} onClick={() => finishNight(true)}>Record deaths and continue</button>
+          </div>
+        </> : <>
+          <p>All flagged deaths have been reviewed.</p>
+          <div className="dialog-actions">
+            <button type="button" className="button button-accent" disabled={!canFinish} onClick={() => finishNight(false)}>Finish night</button>
+          </div>
+        </>}
+      </PlayerDialog>}
       {online && roomSettings && <GmRoomSettings auth={online.credentials} room={online.room} phase={live.phase} startHandoff={online.startHandoff}
         error={synced.error || online.connectionError} connected={synced.connected} settled={!!finalResults || synced.settled} close={() => setRoomSettings(false)} />}
       {online && !finalResults && messagePanel && <StorytellerMessages auth={online.credentials} gameMaster={online.room.gameMaster} seats={online.room.seats}
         messages={online.room.directMessages || []} gameNumber={gameNumber} initialRecipient={messagePanel.recipient} close={() => setMessagePanel(undefined)} />}
-      {online && !finalResults && <StorytellerMessageAlert auth={online.credentials} room={online.room} paused={!!messagePanel || roomSettings}
+      {online && !finalResults && <StorytellerMessageAlert auth={online.credentials} room={online.room} paused={!!messagePanel || roomSettings || reviewNightDeaths}
         reply={recipient => setMessagePanel({ recipient })} />}
     </div>
   );

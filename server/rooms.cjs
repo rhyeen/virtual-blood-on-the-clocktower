@@ -123,6 +123,21 @@ function privateEntry(room, seat) {
   return seat.approved ? room.delivery.find(entry => nameKey(entry.name) === nameKey(seat.name)) : undefined;
 }
 
+const receivedRole = seat => seat.inbox.map(message => message.assignment?.role ??
+  (message.kind === 'role' ? message.role : undefined)).findLast(Boolean);
+
+function openingRoleRun(entry, run) {
+  return run.role === entry?.role && (run.mode === 'info' ? !!run.text
+    : run.mode === 'choice' && entry.actions.some(action => action.group === entry.role));
+}
+
+function identityIsVisible(room, seat, entry) {
+  if (!seat.approved || room.phase === 'lobby') return false;
+  if (room.phase !== 'opening') return true;
+  return !!entry?.role && (entry.role === receivedRole(seat) ||
+    (entry.runs?.length ? entry.runs.some(run => openingRoleRun(entry, run)) : !!(entry.messages.length || entry.actions.length)));
+}
+
 function readSnapshot(room) {
   try {
     return JSON.parse(room.snapshot);
@@ -154,8 +169,8 @@ function alignmentOf(character) {
     : ['minion', 'villain', 'outsiderEvil'].includes(character.type) ? 'evil' : undefined;
 }
 
-function knownTraits(room, seat) {
-  if (!seat.approved) return [];
+function knownTraits(room, seat, identityVisible) {
+  if (!identityVisible) return [];
   const snapshot = readSnapshot(room);
   if (!Array.isArray(snapshot?.traits)) return [];
   const name = nameKey(seat.name);
@@ -163,28 +178,41 @@ function knownTraits(room, seat) {
     typeof trait.player === 'string' && nameKey(trait.player) === name).map(trait => trait.role))];
 }
 
-function syncPlayerInbox(room, seat, previousRole, time) {
-  const player = syncInbox(room, seat, privateEntry(room, seat), previousRole, time);
-  if (!player.approved) return player;
-  const visible = knownTraits(room, player);
-  const delivered = player.inbox.slice(seat.inbox.length).flatMap(message => message.messages);
-  const added = visible.filter(trait => !player.notifiedTraits?.includes(trait) &&
-    !delivered.some(message => message.includes(`You have the ${trait} trait.`)));
-  if (added.length) addMessage(room, player.inbox, { kind: 'trait', traits: added, messages: [] }, time);
+function syncPlayerInbox(room, seat, time) {
+  const entry = privateEntry(room, seat);
+  const player = syncInbox(room, seat, entry, time);
+  if (!player.approved || !identityIsVisible(room, seat, entry)) return player;
+  const role = entry?.role !== receivedRole(seat) ? entry?.role : undefined;
+  const visible = knownTraits(room, player, true);
+  const added = visible.filter(trait => !player.notifiedTraits?.includes(trait));
+  const newMessages = player.inbox.slice(seat.inbox.length);
+  const prompt = room.phase === 'opening' && newMessages.find(message => (message.kind === 'choice' || message.kind === 'info') &&
+    (!entry?.runs?.length || entry.runs.some(run => run.key === message.promptKey && run.version === message.promptVersion && openingRoleRun(entry, run))));
+  if (prompt && (role || added.length)) {
+    prompt.assignment = { ...(role && { role }), ...(added.length && { traits: added }) };
+  } else {
+    const notices = [];
+    if (role) addMessage(room, notices, { kind: 'role', role, messages: [] }, time);
+    const traits = added.filter(trait => !newMessages.some(message => message.messages.some(text => text.includes(`You have the ${trait} trait.`))));
+    if (traits.length) addMessage(room, notices, { kind: 'trait', traits, messages: [] }, time);
+    player.inbox.splice(seat.inbox.length, 0, ...notices);
+  }
   return { ...player, notifiedTraits: visible };
 }
 
 function playerView(room, seat) {
   const entry = privateEntry(room, seat);
-  const characters = entry && readSnapshot(room)?.characters;
-  const assigned = Array.isArray(characters) && characters.find(character => character?.role === entry.role &&
+  const identityVisible = identityIsVisible(room, seat, entry);
+  const role = identityVisible ? entry?.role : undefined;
+  const characters = role && readSnapshot(room)?.characters;
+  const assigned = Array.isArray(characters) && characters.find(character => character?.role === role &&
     typeof character.player === 'string' && nameKey(character.player) === nameKey(seat.name));
   const alignment = assigned && alignmentOf(assigned);
   const results = new Set(seat.inbox.filter(message => message.kind === 'result').map(message => message.replyTo));
   return {
-    ...town(room), name: seat.name, approved: seat.approved, role: entry?.role || null,
+    ...town(room), name: seat.name, approved: seat.approved, role: role || null,
     ...(alignment && { alignment }),
-    knownTraits: knownTraits(room, seat),
+    knownTraits: knownTraits(room, seat, identityVisible),
     ...(seat.approved && room.finalResults && { finalResults: room.finalResults }),
     inbox: seat.approved ? seat.inbox : [],
     pendingResultChoices: seat.approved && !room.endedBy && !room.finalResults ? answeredChoices(room, seat).filter(message =>
@@ -235,7 +263,7 @@ function existingRoom(room) {
 
 function upgradeInbox(room, save) {
   if (room.seats.every(seat => seat.inbox)) return room;
-  const upgraded = { ...room, seats: room.seats.map(seat => seat.inbox ? seat : importInbox(room, seat, privateEntry(room, seat))) };
+  const upgraded = { ...room, seats: room.seats.map(seat => seat.inbox ? seat : syncPlayerInbox(room, importInbox(room, seat), null)) };
   save(upgraded);
   return upgraded;
 }
@@ -417,6 +445,7 @@ function updateRoom(room, save, action, identity, body) {
   }
   requireValue(room.gmTokens.includes(identity), 401, 'Sign in as GM to continue.');
   if (action === 'bluffs') {
+    requireValue(room.phase !== 'lobby', 409, 'Begin Opening before sending bluff roles.');
     const seat = room.seats.find(entry => entry.id === body.id && entry.approved);
     requireValue(seat, 403, 'Approve the Villain’s phone before sending bluffs.');
     const characters = readSnapshot(room)?.characters;
@@ -504,6 +533,7 @@ function updateRoom(room, save, action, identity, body) {
     if (next.phase === 'night' && night) {
       requireValue(Array.isArray(night.players) && night.players.length <= 100 && night.players.every(player => player &&
         typeof player.id === 'string' && typeof player.name === 'string' && typeof player.dead === 'boolean' && typeof player.good === 'boolean') &&
+        [night.ignoreHeroAbility, night.allowReaperAfterDayDeath].every(value => value === undefined || typeof value === 'boolean') &&
         Array.isArray(night.traits) && night.traits.every(trait => trait && typeof trait.role === 'string' && typeof trait.playerId === 'string') &&
         night.choices && typeof night.choices === 'object' && !Array.isArray(night.choices) && Object.values(night.choices).every(value =>
           typeof value === 'string' || (Array.isArray(value) && value.length <= 2 && value.every(id => typeof id === 'string'))) &&
@@ -527,7 +557,7 @@ function updateRoom(room, save, action, identity, body) {
       next.actionRecords = recordAction(next, seat, { source: 'manual', role: entry.role, group: entry.role, selections: entry.selections });
     }
     const time = new Date().toISOString();
-    next.seats = next.seats.map(seat => syncPlayerInbox(next, seat, privateEntry(room, seat)?.role, time));
+    next.seats = next.seats.map(seat => syncPlayerInbox(next, seat, time));
     next.actionRecords = syncOpenActions(next);
     save(next);
     return [200, { revision: next.revision }];
@@ -545,9 +575,7 @@ function updateRoom(room, save, action, identity, body) {
       requireValue(body.mode !== 'approve' || !target.awaitingPhone, 409, 'Wait for the player to join from their new phone.');
       const approve = seat => {
         if (seat.id !== body.id || seat.approved) return seat;
-        const approved = { ...seat, approved: true };
-        const previousRole = seat.inbox.findLast(message => message.kind === 'role')?.role ?? null;
-        return syncPlayerInbox(room, approved, previousRole, new Date().toISOString());
+        return syncPlayerInbox(room, { ...seat, approved: true }, new Date().toISOString());
       };
       const seats = body.mode === 'remove' ? room.seats.filter(entry => entry.id !== body.id)
         : room.seats.map(approve);

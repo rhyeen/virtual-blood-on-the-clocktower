@@ -6,6 +6,10 @@ import {
   assignPlayers, chooseByLabel, chooseFor, clickButton, openDay, prompt, record, results, savedGame, shareUnused,
 } from './testUtils/game';
 
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
 beforeEach(() => localStorage.removeItem(localGameKey));
 
 describe('gameplay and save regressions', () => {
@@ -109,6 +113,71 @@ describe('gameplay and save regressions', () => {
     expect(screen.getByText('No accusations recorded.')).toBeVisible();
     expect(within(screen.getByRole('combobox', { name: 'Accuser', exact: true })).getByRole('option', { name: 'Ollie' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Undo final vote for Rae' })).toBeEnabled();
+  });
+
+  test.each([
+    ['Record deaths and continue', true],
+    ['Leave alive and continue', false],
+  ])('asks about unchecked night deaths before the GM chooses to %s', (action, recordDeaths) => {
+    render(<App />);
+    assignPlayers({ Oracle: 'Ollie', Grandparent: 'Gina', 'Mad Magician': 'Morgan', Spy: 'Sam' });
+    clickButton('Start');
+    chooseFor('Grandparent', 'Ollie');
+    openDay();
+    clickButton('Finish day');
+    chooseFor('Mad Magician', 'Ollie');
+    const grandparent = within(results().getByText('Gina').closest('.outcome-row')!);
+    if (!recordDeaths) fireEvent.click(grandparent.getByRole('checkbox', { name: 'Killed' }));
+
+    clickButton('Finish night');
+    const review = within(screen.getByRole('dialog', { name: 'Confirm night deaths?' }));
+    expect(review.getByText('Ollie', { exact: true })).toBeVisible();
+    if (recordDeaths) expect(review.getByText('Gina', { exact: true })).toBeVisible();
+    else expect(review.queryByText('Gina', { exact: true })).not.toBeInTheDocument();
+    expect(screen.getByText('Live phase · Night')).toBeVisible();
+    fireEvent.click(review.getByRole('button', { name: 'Review outcomes' }));
+    expect(results().getByText('Ollie')).toBeVisible();
+    expect(screen.getByText('Live phase · Night')).toBeVisible();
+
+    clickButton('Finish night');
+    clickButton(action);
+    expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
+    const save = JSON.parse(savedGame());
+    expect(save.playerStates.find((player: { name: string }) => player.name === 'Ollie')).toMatchObject({
+      dead: recordDeaths, publicDead: recordDeaths,
+    });
+    const gina = save.playerStates.find((player: { name: string }) => player.name === 'Gina');
+    expect(gina).toMatchObject({ dead: true, publicDead: true });
+    expect(save.dayStartedWithDeaths).toContain(gina.id);
+    expect(within(screen.getByRole('combobox', { name: 'Accuser' })).queryByRole('option', { name: 'Gina' })).not.toBeInTheDocument();
+  });
+
+  test('recording a missed Mad Magician self-kill also applies the role handoff before Day', () => {
+    render(<App />);
+    assignPlayers({ 'Mad Magician': 'Morgan', Spy: 'Sam', Oracle: 'Ollie' });
+    openDay();
+    clickButton('Finish day');
+    chooseFor('Mad Magician', 'Morgan');
+    clickButton('Finish night');
+    clickButton('Record deaths and continue');
+    expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
+    const save = JSON.parse(savedGame());
+    expect(save.characters.find(({ role }: Character) => role === 'Mad Magician')).toMatchObject({ player: 'Sam' });
+    expect(save.playerStates.find((player: { name: string }) => player.name === 'Morgan')).toMatchObject({
+      dead: true, publicDead: true,
+    });
+  });
+
+  test('players protected from death do not trigger the finish-night confirmation', () => {
+    render(<App />);
+    assignPlayers({ Oracle: 'Ollie', Lucky: 'Ollie', 'Mad Magician': 'Morgan', Spy: 'Sam' });
+    openDay();
+    clickButton('Finish day');
+    chooseFor('Mad Magician', 'Ollie');
+    expect(results().getByText(/Saved by Lucky/)).toBeVisible();
+    clickButton('Finish night');
+    expect(screen.queryByRole('dialog', { name: 'Confirm night deaths?' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
   });
 
   test('does not wake a Ravenkeeper whose kill was blocked', () => {
@@ -224,13 +293,13 @@ describe('gameplay and save regressions', () => {
     render(<App />);
     assignPlayers({ Hero: 'Hale', Oracle: 'Ollie', 'Mad Magician': 'Morgan', Spy: 'Sam' });
     clickButton('Night');
-    chooseFor('Hero', 'Morgan');
     chooseFor('Mad Magician', 'Ollie');
+    chooseFor('Hero', 'Morgan');
     expect(prompt('Mad Magician').getByText(/The Hero stopped you/)).toBeVisible();
     expect(results().queryByText('Killed by Villain')).not.toBeInTheDocument();
     clickButton('Reset Night Phase');
-    chooseFor('Hero', 'Morgan');
     chooseFor('Mad Magician', 'Ollie');
+    chooseFor('Hero', 'Morgan');
 
     expect(results().queryByText('Must wait for hero')).not.toBeInTheDocument();
     expect(prompt('Mad Magician').getByText(/The Hero stopped you/)).toBeVisible();
@@ -243,7 +312,6 @@ describe('gameplay and save regressions', () => {
     clickButton('Night');
     chooseFor('Assassin', 'Ollie');
     chooseFor('Hero', 'Morgan');
-    chooseFor('Mad Magician', 'Hale');
     expect(results().getByText('Assassinated')).toBeVisible();
     clickButton('Reset Night Phase');
     unmount();
@@ -264,23 +332,121 @@ describe('gameplay and save regressions', () => {
     expect(prompt('Spy').queryByRole('option', { name: 'Sam' })).not.toBeInTheDocument();
   });
 
-  test('lets a minionless Vampire proceed from setup into the night', () => {
+  test('adds both Vampire roles to an older saved game', () => {
     const { unmount } = render(<App />);
-    assignPlayers({ Oracle: 'Ollie', Gravekeeper: 'Gina' });
-    shareUnused('Bedmaker', 'Hero', 'Grandparent');
     const saved = JSON.parse(savedGame());
-    const vampire = new Character('Vampire', true, 'villain');
-    vampire.player = 'Val';
-    vampire.randomNumber = saved.characters.length + saved.traits.length + 1;
-    saved.characters.push(vampire.json());
+    saved.characters = saved.characters.filter(({ role }: Character) => !role.startsWith('Vampire'));
     unmount();
     localStorage.setItem(localGameKey, JSON.stringify(saved));
     render(<App />);
-    clickButton('Start');
-    expect(screen.getByText(/You are the Vampire. You do not start with any Minions/)).toBeVisible();
+    expect(record('Vampire').getByRole('textbox')).toBeVisible();
+    expect(record('Vampire Spawn').getByRole('textbox')).toBeVisible();
+  });
 
+  test('turns marked executions into dead evil Spawn and preserves earlier Spawn', () => {
+    const { unmount } = render(<App />);
+    assignPlayers({ Vampire: 'Val', Oracle: 'Ollie', Investigator: 'Ivy', Gravekeeper: 'Gina', 'Evil Twin': 'Tina' });
+    shareUnused('Bedmaker', 'Hero', 'Grandparent');
+    clickButton('Start');
+    clickButton('Begin opening');
+    expect(prompt('Investigator').getByText(/There is no Minion in play/)).toBeVisible();
+    chooseFor('Vampire', 'Ollie');
+    clickButton('Finish opening');
+    const execute = (name: string) => chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), name);
+    execute('Ollie');
+    expect(screen.getByText(/turn them into a Vampire Spawn as Night begins/)).toBeVisible();
+    const original = JSON.parse(savedGame()).playerStates.find(({ name }: { name: string }) => name === 'Ollie');
+    clickButton('Finish day');
+    expect(screen.getByRole('region', { name: 'Vampire Spawn conversion' })).toHaveTextContent('Ollie changed from Oracle to Vampire Spawn');
+    expect(prompt('Gravekeeper').getByText(/Ollie.+was the Oracle/)).toBeVisible();
+    const snapshot = JSON.parse(savedGame());
+    expect(snapshot.playerStates.find(({ id }: { id: string }) => id === original.id)).toMatchObject({
+      dead: true, publicDead: true, finalVoteUsed: false, assignmentVersion: original.assignmentVersion + 1,
+    });
+    expect(snapshot.characters.find(({ player }: Character) => player === 'Ollie')).toMatchObject({ role: 'Vampire Spawn', type: 'minion' });
+    unmount();
+    render(<App />);
     clickButton('Night');
-    expect(screen.queryByText('Vampire requires a minion.')).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Night outcomes' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Vampire Spawn conversion' })).toHaveTextContent('Ollie changed from Oracle to Vampire Spawn');
+    expect(prompt('Vampire').queryByRole('option', { name: 'Ollie' })).not.toBeInTheDocument();
+    chooseFor('Vampire', 'Ivy');
+    chooseFor('Vampire', 'Gina', 1);
+    clickButton('Finish night');
+    clickButton('Leave alive and continue');
+    fireEvent.click(screen.getByRole('button', { name: 'Use final vote for Ollie' }));
+    execute('Ivy');
+    clickButton('Finish day');
+    const next = JSON.parse(savedGame());
+    expect(next.characters.filter(({ role, player }: Character) => role === 'Vampire Spawn' && player).map(({ player }: Character) => player))
+      .toEqual(['Ollie', 'Ivy']);
+    expect(next.characters.find(({ player }: Character) => player === 'Tina').role).toBe('Evil Twin');
+    expect(next.playerStates.find(({ id }: { id: string }) => id === original.id).finalVoteUsed).toBe(true);
+  });
+
+  test('expires the Vampire’s mark when Day ends without an execution', () => {
+    render(<App />);
+    assignPlayers({ Vampire: 'Val', Oracle: 'Ollie', Investigator: 'Ivy' });
+    shareUnused('Bedmaker', 'Hero', 'Grandparent');
+    clickButton('Start');
+    clickButton('Begin opening');
+    chooseFor('Vampire', 'Ollie');
+    clickButton('Finish opening');
+    clickButton('Finish day');
+    chooseFor('Vampire', 'Ivy');
+    chooseFor('Vampire', 'Ollie', 1);
+    clickButton('Finish night');
+    clickButton('Leave alive and continue');
+    chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Ollie');
+    clickButton('Finish day');
+    expect(screen.queryByRole('region', { name: 'Vampire Spawn conversion' })).not.toBeInTheDocument();
+    expect(JSON.parse(savedGame()).characters.find(({ player }: Character) => player === 'Ollie').role).toBe('Oracle');
+  });
+
+  test('gives the villain a fresh attack when the storyteller ignores a successful Hero block for one night', () => {
+    render(<App />);
+    assignPlayers({ Hero: 'Harriet', 'Mad Magician': 'Morgan', Spy: 'Sam', Oracle: 'Ollie' });
+    clickButton('Night');
+    clickButton('Begin night');
+    chooseFor('Mad Magician', 'Morgan');
+    chooseFor('Hero', 'Morgan');
+    expect(prompt('Mad Magician').getByText(/stopped you from attacking tonight/)).toBeVisible();
+    expect(prompt('Mad Magician').queryByRole('combobox')).not.toBeInTheDocument();
+    clickButton('Ignore Hero Ability');
+    expect(prompt('Hero').getByRole('combobox')).toHaveValue('Morgan');
+    expect(prompt('Mad Magician').getByRole('combobox')).toHaveValue('_NULL');
+    chooseFor('Mad Magician', 'Ollie');
+    expect(results().getByText(/Killed by Villain/)).toBeVisible();
+    clickButton('Restore Hero Ability');
+    expect(results().queryByText(/Killed by Villain/)).not.toBeInTheDocument();
+    clickButton('Ignore Hero Ability');
+    chooseFor('Mad Magician', 'Ollie');
+    clickButton('Finish night');
+    clickButton('Leave alive and continue');
+    clickButton('Finish day');
+    chooseFor('Hero', 'Morgan');
+    expect(prompt('Mad Magician').getByText(/stopped you from attacking tonight/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Ignore Hero Ability' })).toBeVisible();
+  });
+
+  test('lets the Grim Reaper attack after an execution without reversing the execution', () => {
+    const { unmount } = render(<App />);
+    assignPlayers({ 'Grim Reaper': 'Grim', Spy: 'Sam', Oracle: 'Ollie', Dreamer: 'Drew' });
+    openDay();
+    chooseByLabel(screen.getByRole('combobox', { name: 'Player to execute' }), 'Drew');
+    clickButton('Finish day');
+    expect(prompt('Grim Reaper').getByText(/Someone died today, so you cannot kill tonight/)).toBeVisible();
+    clickButton('Allow Grim Reaper Attack');
+    expect(prompt('Grim Reaper').getByRole('combobox')).toHaveValue('_NULL');
+    chooseFor('Grim Reaper', 'Ollie');
+    expect(results().getByText(/Killed by Villain/)).toBeVisible();
+    unmount();
+    render(<App />);
+    clickButton('Night');
+    expect(prompt('Grim Reaper').getByRole('combobox')).toHaveValue('Ollie');
+    clickButton('Restore Day Death Restriction');
+    expect(results().queryByText(/Killed by Villain/)).not.toBeInTheDocument();
+    clickButton('Day');
+    expect(screen.getByText('Drew was executed.')).toBeVisible();
+    expect(JSON.parse(savedGame()).playerStates.find(({ name }: { name: string }) => name === 'Drew').dead).toBe(true);
   });
 });

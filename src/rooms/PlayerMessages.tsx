@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Credentials, MessageResponse, phaseTitle, PlayerMessage, PlayerRoom, roomRequest } from './api';
 import { playerKey, PlayerEntries, SavedEntry } from './deductions';
 import { PlayerDialog } from './PlayerDialog';
-import { BluffRolesLink, OpeningInstruction, RoleDetails, roleName } from './RoleReference';
+import { BluffRolesLink, OpeningInstruction, RoleDetails, RoleIcon, roleName } from './RoleReference';
 import { roleDescription } from './reference';
 
 function messageTitle(message: PlayerMessage) {
@@ -21,9 +21,18 @@ function messagePhase(message: PlayerMessage) {
   return message.phase && phaseTitle(message.phase);
 }
 
-function MessageText({ message, interactive = true, alignment }: { message: PlayerMessage; interactive?: boolean; alignment?: PlayerRoom['alignment'] }) {
-  return <>{message.kind === 'role' && <div className="assigned-role-message"><strong>{roleName(message.role)}</strong><RoleDetails role={message.role} alignment={alignment} /></div>}
-    {message.kind === 'trait' && message.traits.map(trait => <div className="assigned-role-message" key={trait}><strong>{trait}</strong><RoleDetails role={trait} /></div>)}
+function assignedRole(message: PlayerMessage) {
+  return message.assignment?.role ?? (message.kind === 'role' ? message.role : undefined);
+}
+
+function MessageText({ message, interactive = true }: { message: PlayerMessage; interactive?: boolean }) {
+  const role = assignedRole(message);
+  const traits = message.assignment?.traits ?? (message.kind === 'trait' ? message.traits : []);
+  return <>{(role || traits.length > 0) && <div className="assigned-role-message">
+    {[...(role ? [role] : []), ...traits].map(name => <div className="assigned-identity" key={name}>
+      <span className="role-icon"><RoleIcon role={name} /></span><strong>{roleName(name)}</strong>
+    </div>)}
+  </div>}
     {message.kind === 'bluffs' && <div className="opening-bluff-options">
       <p>These are the roles you can pretend to be. You won’t gain their abilities.</p>
       <BluffRolesLink roles={message.roles} />
@@ -35,8 +44,8 @@ function MessageText({ message, interactive = true, alignment }: { message: Play
 
 export function openingInstructions(inbox: PlayerMessage[]) {
   // A role notification starts a new assignment. Earlier instructions stay in Message History.
-  const assignmentStart = inbox.map(message => message.kind).lastIndexOf('role');
-  const opening = inbox.slice(assignmentStart + 1).filter(message => message.phase === 'opening');
+  const assignmentStart = inbox.reduce((index, message, current) => assignedRole(message) ? current : index, 0);
+  const opening = inbox.slice(assignmentStart).filter(message => message.phase === 'opening');
   const latest = new Map(opening.flatMap(message => message.promptKey ? [[message.promptKey, message.id] as const] : []));
   return Array.from(new Set(opening.filter(message => message.response?.kind !== 'closed' &&
     (!message.promptKey || latest.get(message.promptKey) === message.id)).flatMap(message => message.messages)));
@@ -100,7 +109,7 @@ export function MessagePrompt({ message, room, auth, opening, onResponse, snooze
   };
   return <PlayerDialog title={messageTitle(message)} alert={!continuing || !!result} snooze={continuing || sending ? undefined : snooze} showing={showing}>
     <form className="message-prompt" onSubmit={submit}>
-      <MessageText message={message} interactive={!continuing} alignment={message.kind === 'role' && message.role === room.role ? room.alignment : undefined} />
+      <MessageText message={message} interactive={!continuing} />
       {choice && !continuing && referenceRole && <details className="choice-reference">
         <summary>{roleName(referenceRole)} ability</summary>
         <RoleDetails role={referenceRole} alignment={referenceRole === room.role ? room.alignment : undefined}
@@ -163,7 +172,8 @@ export function MessageHistory({ room }: { room?: PlayerRoom }) {
     {!room?.approved ? <p className="empty-state">{room ? 'Your messages will appear here after the storyteller approves your phone.' : 'Connecting to your private messages…'}</p> :
       !room.inbox.length ? <p className="empty-state">You haven’t received any private messages yet.</p> :
         <div className="history-entries">{[...room.inbox].reverse().map(message => {
-          const title = message.kind === 'choice' ? message.actions[0].group : message.kind === 'role' ? roleName(message.role) : messageTitle(message);
+          const role = assignedRole(message);
+          const title = role ? roleName(role) : message.kind === 'choice' ? roleName(message.actions[0].group) : messageTitle(message);
           const status = message.response ? responseLabel[message.response.kind] : message.kind === 'choice' ? 'Awaiting choice' : 'Awaiting acknowledgment';
           return <details className="history-entry" key={message.id}>
             <summary><span><strong>{title}</strong><small>{messagePhase(message)}{message.sentAt && <> · <MessageTime date={message.sentAt} /></>}</small></span>

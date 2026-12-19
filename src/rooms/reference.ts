@@ -22,13 +22,13 @@ export const roleReference = [
   { title: 'Villains', summary: 'The Villain leads the evil team and can usually kill at night. They know who their Minion is, if they have one.', roles: {
     'Mad Magician': 'Each night, choose a player to kill. If you choose yourself, the Minion becomes the Mad Magician.',
     'Grim Reaper': 'Each night, if nobody died that day, choose a player to kill. The first time you die, you are secretly still alive.',
-    Vampire: 'You start without a Minion. Each night, choose a player to kill and a different player to become a Vampire Spawn if they are executed the next day.',
+    Vampire: 'You start without a Minion. At the opening and each night, mark a player. If they are executed the following day, they join your team as a Vampire Spawn when the next night begins. Each night, you can also kill a different player.',
   } },
   { title: 'Minions', summary: 'Minions are on the evil team. They know who the Villain is and use their abilities to help the Villain and mislead the town.', roles: {
     Poisoner: 'Each night, choose a player. Their ability malfunctions until the start of the next night.',
     Spy: 'Each night, choose a player. You learn their role and traits.',
     Assassin: 'Once per game at night, choose a player. They die at the end of the night, even if they would normally survive.',
-    'Vampire Spawn': 'You become a Minion when you are executed on a day the Vampire chose you to become a Spawn.',
+    'Vampire Spawn': 'If the town executes you on the day the Vampire marked you, you become a Vampire Spawn at the start of the next night. You learn who the Vampire is and join the evil team. You stay dead, keep your final vote status, and have no night action.',
   } },
   { title: 'Outsiders', summary: 'Players joining late or after the regular seats fill can join as Outsiders. An Outsider can be good or evil, depending on their role.', roles: {
     Cleric: 'Each night, choose another player. The Villain cannot kill them that night.',

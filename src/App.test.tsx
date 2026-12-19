@@ -17,7 +17,8 @@ test('deals every enabled character and trait its own number from one contiguous
     .toEqual(allTraits.filter(trait => trait.includeInGame).map(trait => trait.role));
   const numbers = [...characters, ...traits].map(({ randomNumber }) => randomNumber);
   expect(numbers.sort((a, b) => a - b)).toEqual(Array.from({ length: numbers.length }, (_, i) => i + 1));
-  expect(screen.queryByText('Vampire', { exact: true })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'Vampire player' })).toBeVisible();
+  expect(screen.getByRole('textbox', { name: 'Vampire Spawn player' })).toBeVisible();
   expect(screen.getByRole('textbox', { name: 'Lucky trait player' })).toBeVisible();
 });
 

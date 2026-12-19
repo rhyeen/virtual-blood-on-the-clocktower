@@ -96,7 +96,7 @@ test('password sign-in grants GM access without publishing the private snapshot'
   assert.equal(gmView.snapshot, publication.snapshot);
 });
 
-test('preassigned roles are available on approval before any opening prompt is sent', async t => {
+test('keeps preassigned roles private when the GM approves a phone in the lobby', async t => {
   const api = await (await start(t))();
   const { status, data } = await api('', { body: { ...publication, password: 'test night' } });
   assert.equal(status, 201);
@@ -105,8 +105,8 @@ test('preassigned roles are available on approval before any opening prompt is s
   await api(`${room}/seat`, { token: data.token, body: { id: ada.seat, mode: 'approve' } });
   const { data: player } = await api(`${room}/player`, ada);
   assert.equal(player.phase, 'lobby');
-  assert.equal(player.role, 'Fortune Teller');
-  assert.deepEqual(player.inbox.map(message => message.kind), ['role']);
+  assert.equal(player.role, null);
+  assert.deepEqual(player.inbox, []);
 });
 
 test('commits concurrent changes and restores them after restarting the API', async t => {
@@ -484,7 +484,7 @@ test('ending a game revokes its GM sessions and pauses play until its password i
   assert.equal((await api(`${previous.room}/player`, ada)).data.ended, undefined);
 });
 
-test('approved phones get only their own role and disclosed traits in the lobby', async t => {
+test('lobby edits stay private, Opening reveals one player with their prompt, and Day reveals skipped assignments', async t => {
   const api = await (await start(t))();
   const { room, gm } = await create(api);
   const ada = await joinPhone(api, room, gm, 'Ada');
@@ -500,16 +500,43 @@ test('approved phones get only their own role and disclosed traits in the lobby'
   assert.equal(pending.role, null);
   assert.deepEqual(pending.knownTraits, []);
   assert.equal((await api(`${room}/seat`, { token: gm, body: { id: ada.seat, mode: 'approve' } })).status, 200);
-  const { data } = await api(`${room}/player`, ada);
-  assert.equal(data.phase, 'lobby');
-  assert.equal(data.role, 'Fortune Teller');
-  assert.deepEqual(data.knownTraits, ['Saint', 'Lucky']);
-  assert.deepEqual(data.inbox.map(item => item.kind), ['role', 'trait']);
-  assert.deepEqual(data.inbox[1].traits, ['Saint', 'Lucky']);
-  assert.equal((await api(`${room}/player`, morrow)).data.role, null);
   assert.equal((await api(`${room}/seat`, { token: gm, body: { id: morrow.seat, mode: 'approve' } })).status, 200);
-  assert.deepEqual((await api(`${room}/player`, morrow)).data.knownTraits, ['Recluse']);
-  assert.deepEqual((await api(`${room}/town`)).data, { phase: 'lobby', turn: 0, players: roster, gameMaster: defaultGameMaster });
+  const hidden = async phone => {
+    const { data } = await api(`${room}/player`, phone);
+    assert.equal(data.role, null);
+    assert.deepEqual(data.knownTraits, []);
+    assert.deepEqual(data.inbox, []);
+  };
+  await hidden(ada);
+  await hidden(morrow);
+  const assigned = publication.delivery.map(entry => ({ ...entry, messages: [], actions: [] }));
+  assigned[0].role = 'Gossipmonger';
+  const publish = async (revision, phase, turn, delivery) => assert.equal((await api(`${room}/publish`, { token: gm,
+    body: { ...publication, snapshot, phase, turn, revision, delivery } })).status, 200);
+  await publish(1, 'lobby', 0, assigned);
+  await hidden(ada);
+  await publish(2, 'opening', 1, assigned);
+  await hidden(ada);
+  await hidden(morrow);
+  const action = { id: 'gossipmonger-0', label: 'Choose a player', group: 'Gossipmonger', options: [option('Morrow')] };
+  const opening = [{ ...assigned[0], actions: [action], runs: [{ key: 'gossipmonger', version: 1, role: 'Gossipmonger',
+    mode: 'choice', text: 'Choose someone to investigate.' }] }, assigned[1]];
+  await publish(3, 'opening', 1, opening);
+  const { data: revealed } = await api(`${room}/player`, ada);
+  assert.equal(revealed.role, 'Gossipmonger');
+  assert.deepEqual(revealed.knownTraits, ['Saint', 'Lucky']);
+  assert.deepEqual(revealed.inbox.map(message => message.kind), ['choice']);
+  assert.deepEqual(revealed.inbox[0].assignment, { role: 'Gossipmonger', traits: ['Saint', 'Lucky'] });
+  await hidden(morrow);
+
+  await publish(4, 'day', 2, assigned);
+  await publish(5, 'day', 2, assigned);
+  const { data: skipped } = await api(`${room}/player`, morrow);
+  assert.equal(skipped.role, 'Mad Magician');
+  assert.deepEqual(skipped.knownTraits, ['Recluse']);
+  assert.deepEqual(skipped.inbox.map(message => message.kind), ['role', 'trait']);
+  assert.equal((await api(`${room}/player`, ada)).data.inbox.length, 1);
+  assert.deepEqual((await api(`${room}/town`)).data, { phase: 'day', turn: 2, players: roster, gameMaster: defaultGameMaster });
 });
 
 test('assigning Saint after approval delivers it privately and never delivers Drunk', async t => {
@@ -542,7 +569,8 @@ test('bundles a newly revealed trait into opening information when it is already
   assert.equal((await api(`${room}/publish`, { token: gm, body: { ...opening, revision: 1 } })).status, 200);
   const { data } = await api(`${room}/player`, ada);
   assert.deepEqual(data.knownTraits, ['Saint']);
-  assert.deepEqual(data.inbox.map(message => message.kind), ['role', 'info']);
+  assert.deepEqual(data.inbox.map(message => message.kind), ['info']);
+  assert.deepEqual(data.inbox[0].assignment, { role: 'Fortune Teller', traits: ['Saint'] });
 });
 
 test('publishing a confirmed removal atomically clears the player’s seat and roster entry', async t => {
@@ -590,18 +618,18 @@ test('delivered information and acknowledgments survive republishes, phase chang
   assert.equal((await api(`${room}/publish`, { token: gm, body: opening })).status, 200);
   assert.equal((await api(`${room}/publish`, { token: gm, body: { ...opening, revision: 1 } })).status, 200);
   const before = (await api(`${room}/player`, ada)).data.inbox;
-  assert.deepEqual(before.map(item => item.kind), ['role', 'info']);
-  const { id } = before[1];
+  assert.deepEqual(before.map(item => item.kind), ['info']);
+  const { id } = before[0];
   assert.equal((await api(`${room}/acknowledge`, { token: evan.token, body: { id } })).status, 404);
   assert.equal((await api(`${room}/acknowledge`, { token: ada.token, body: { id } })).status, 200);
-  const first = (await api(`${room}/player`, ada)).data.inbox[1];
+  const first = (await api(`${room}/player`, ada)).data.inbox[0];
   const day = { ...opening, phase: 'day', turn: 2, revision: 2, delivery: [{ ...opening.delivery[0], messages: [] }] };
   assert.equal((await api(`${room}/publish`, { token: gm, body: day })).status, 200);
   const reopened = await restart();
   assert.equal((await reopened(`${room}/acknowledge`, { token: ada.token, body: { id } })).status, 200);
   const messages = (await reopened(`${room}/player`, ada)).data.inbox;
-  assert.equal(messages.length, 2);
-  assert.deepEqual(messages[1], first);
+  assert.equal(messages.length, 1);
+  assert.deepEqual(messages[0], first);
   assert.equal(first.phase, 'opening');
   assert.equal(first.response.kind, 'acknowledged');
   assert(Date.parse(first.sentAt) <= Date.parse(first.response.at));

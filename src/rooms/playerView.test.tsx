@@ -41,6 +41,26 @@ function view(data: PlayerRoom) {
   } };
 }
 
+test('reveals the role name and icon in the same modal as the opening instruction', async () => {
+  jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
+  const message: api.PlayerMessage = {
+    id: 'first-opening', kind: 'info', phase: 'opening', turn: 1, sentAt: date, messages: ['Your private opening instruction.'],
+    assignment: { role: 'Oracle', traits: ['Lucky'] },
+  };
+  view({ ...room, phase: 'opening', turn: 1, knownTraits: ['Lucky'], inbox: [message] });
+  const opening = within(screen.getByRole('dialog', { name: 'Opening information' }));
+  expect(opening.getByText('Oracle').closest('.assigned-identity')?.querySelector('svg')).toBeVisible();
+  expect(opening.getByText('Lucky')).toBeVisible();
+  expect(opening.getByText('Your private opening instruction.')).toBeVisible();
+  expect(opening.queryByText(/privately ask the Storyteller/)).not.toBeInTheDocument();
+  fireEvent.click(opening.getByRole('button', { name: 'Acknowledge' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: 'Oracle', exact: true }));
+  const role = within(screen.getByRole('dialog', { name: 'Oracle' }));
+  expect(role.getByText(/privately ask the Storyteller/)).toBeVisible();
+  expect(role.getByText('Your private opening instruction.')).toBeVisible();
+});
+
 test('the town shows your role, and the catalog opens public details for other roles', () => {
   const { update } = view(room);
   const town = within(screen.getByRole('region', { name: 'Town roster' }));

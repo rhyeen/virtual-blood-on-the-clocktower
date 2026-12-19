@@ -26,6 +26,8 @@ type GameSave = Record<typeof singleChoices[number], Player> &
     traits: Trait[];
     playerStates: PlayerState[];
     assassinUsed: boolean;
+    ignoreHeroAbility: boolean;
+    allowReaperAfterDayDeath: boolean;
     luckyUsedBy: string[];
     grimSurvivedBy: string[];
     mastermindDay: boolean;
@@ -71,8 +73,16 @@ function readDay(value: unknown): DayState {
   const gameOverReason = reason === 'saint' || reason === 'villain' || reason === 'mastermind' ? reason : undefined;
   const executed: DayState['executed'] = isRecord(execution) && typeof execution.id === 'string' && typeof execution.name === 'string'
     ? { id: execution.id, name: execution.name, role: typeof execution.role === 'string' ? execution.role : undefined, gameOverReason } : undefined;
+  const mark = value.vampireMark;
+  const vampireMark = isRecord(mark) && typeof mark.vampireId === 'string' && typeof mark.targetId === 'string' &&
+    typeof mark.assignmentVersion === 'number' && Number.isSafeInteger(mark.assignmentVersion) && mark.assignmentVersion >= 0
+    ? { vampireId: mark.vampireId, targetId: mark.targetId, assignmentVersion: mark.assignmentVersion } : undefined;
+  const conversion = value.vampireConversion;
+  const vampireConversion = isRecord(conversion) && typeof conversion.vampireId === 'string' && typeof conversion.targetId === 'string' &&
+    typeof conversion.previousRole === 'string'
+    ? { vampireId: conversion.vampireId, targetId: conversion.targetId, previousRole: conversion.previousRole } : undefined;
   return { accusations, executed, execution: typeof value.execution === 'string' ? value.execution : undefined,
-    poisoned: typeof value.poisoned === 'string' ? value.poisoned : undefined, closed: value.closed === true || undefined,
+    poisoned: typeof value.poisoned === 'string' ? value.poisoned : undefined, vampireMark, vampireConversion, closed: value.closed === true || undefined,
     activeVote: !value.closed ? accusations.find(entry => entry.voted && entry.accuserId === value.activeVote)?.accuserId : undefined };
 }
 
@@ -98,7 +108,8 @@ function readPromptProgress(value: unknown): PromptProgress | undefined {
     if (!isRecord(attempt) || typeof attempt.version !== 'number' || !Number.isSafeInteger(attempt.version) || attempt.version < 1 || !Array.isArray(attempt.messages)) continue;
     const messages = attempt.messages.flatMap(message => isRecord(message) && typeof message.name === 'string' && typeof message.text === 'string'
       ? [{ name: message.name, text: message.text }] : []);
-    attempts[id] = { version: attempt.version, messages, manual: attempt.manual === true, choice: attempt.choice === true };
+    attempts[id] = { version: attempt.version, messages, manual: attempt.manual === true, choice: attempt.choice === true,
+      actions: stringList(attempt.actions) ? attempt.actions : undefined, reset: attempt.reset === true };
   }
   const done = isRecord(value.done) ? Object.fromEntries(Object.entries(value.done).flatMap(([id, flag]) => typeof flag === 'boolean' ? [[id, flag]] : [])) : undefined;
   return { turn: value.turn, sent: value.sent, skipped: value.skipped, current: value.current,
@@ -146,6 +157,15 @@ export function parseGameSave(text: string): GameSave {
     });
   });
   const traits = data.traits.map((value: unknown) => Trait.build(readRow(value)));
+  const updatedRoles = [new Character('Vampire', true, 'villain'), new Character('Vampire Spawn', true, 'minion')];
+  for (const role of updatedRoles) {
+    const existing = characters.filter(character => character.role === role.role);
+    if (existing.length) existing.forEach(character => { character.includeInGame = true; });
+    else {
+      role.randomNumber = 1 + Math.max(0, ...[...characters, ...traits].map(entry => entry.randomNumber));
+      characters.push(role);
+    }
+  }
   const playerStates: PlayerState[] = data.playerStates === undefined ? legacyPlayers(characters) : [];
   if (data.playerStates !== undefined) {
     if (!Array.isArray(data.playerStates)) throw new Error('The player records in this save are invalid.');
@@ -200,6 +220,8 @@ export function parseGameSave(text: string): GameSave {
   return {
     ...choices, characters, traits, playerStates,
     assassinUsed: readFlag(data.assassinUsed),
+    ignoreHeroAbility: readFlag(data.ignoreHeroAbility),
+    allowReaperAfterDayDeath: readFlag(data.allowReaperAfterDayDeath),
     luckyUsedBy, grimSurvivedBy, mastermindDay: readFlag(data.mastermindDay), offlineDeadAtStart, dayStartedWithDeaths, roleHandoff,
     winner: data.winner === 'good' || data.winner === 'evil' ? data.winner : undefined,
     promptProgress: readPromptProgress(data.promptProgress), nightConfirmations,

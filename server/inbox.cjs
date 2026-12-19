@@ -18,11 +18,9 @@ function sameActions(first, second) {
   return first.length === second.length && first.every(action => second.some(other => other.id === action.id));
 }
 
-function syncInbox(room, seat, entry, previousRole, time) {
+function syncInbox(room, seat, entry, time) {
   if (!seat.approved) return seat;
   const inbox = [...seat.inbox];
-  const role = entry?.role || null;
-  if (role && role !== previousRole) addMessage(room, inbox, { kind: 'role', role, messages: [] }, time);
 
   const groups = messageGroups(entry?.actions || []);
   const runs = entry?.runs ?? [];
@@ -86,7 +84,7 @@ function answeredChoices(room, seat) {
     message.actions.every(action => actions.has(action.id)));
 }
 
-function importInbox(room, seat, entry) {
+function importInbox(room, seat) {
   const { history = [], ...player } = seat;
   const inbox = [];
   for (const record of history) {
@@ -97,7 +95,7 @@ function importInbox(room, seat, entry) {
       kind: note ? 'note' : 'info', messages: record.messages, response: { kind: 'archived', at: null },
     }, null);
   }
-  return syncInbox(room, { ...player, inbox }, entry, null, null);
+  return { ...player, inbox };
 }
 
 module.exports = { addMessage, answeredChoices, answerLabels, importInbox, syncInbox };
