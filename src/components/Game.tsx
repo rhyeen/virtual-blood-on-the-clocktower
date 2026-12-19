@@ -638,8 +638,9 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     const execution = dayPlayers.find(player => player.id === day.execution && !player.publicDead);
     const result = resolveDayExecution({ ...nightInput, executed: execution?.id, poisoned: day.poisoned });
     const target = result.target;
+    const gameOverReason = result.verdict === 'good' || result.verdict === 'evil' ? result.reason : undefined;
     setDay(current => ({ ...current, activeVote: undefined, closed: true,
-      executed: target ? { id: target.id, name: target.name, role: target.role } : undefined }));
+      executed: target ? { id: target.id, name: target.name, role: target.role, gameOverReason } : undefined }));
     setExecutedToday(undefined);
     if (target) {
       setPlayerStates(current => current.map(player => player.id === target.id ? { ...player, dead: result.died, publicDead: true } : player));
@@ -765,7 +766,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
         <header className="workspace-hero">
           <div><h1>{phases[screen].title}</h1><p>{phases[screen].description}</p></div>
         </header>
-        {winner && !finalResults && <p className="night-alert" role="status">Game over! The {winner} team wins.</p>}
+        {winner && !finalResults && !(screen === 'day' && day.executed?.gameOverReason === 'saint') && <p className="night-alert" role="status">Game over! The {winner} team wins.</p>}
         {(restoreError || localSaveError) && <p className="gm-sync-status room-error" role="alert">{restoreError || localSaveError}</p>}
         {online && !restoreError && !finalResults && (synced.error || online.connectionError ? <p className="gm-sync-status room-error" role="alert">{synced.error || online.connectionError}</p> :
           <p className="gm-sync-status" role="status">{synced.settled ? 'Game room is up to date' : 'Syncing to the game room…'}</p>)}

@@ -119,14 +119,16 @@ export function RoleReference({ openRole, openCategory, guesses, players, known,
         {visible.length ? <div className="role-cluster">{visible.map(role => {
           const guess = guesses[role];
           const confirmed = known.includes(role);
+          const single = guess?.status === 'assigned' && guess.players.length === 1 ? guess.players[0] : undefined;
           const status = confirmed ? 'You' : guess?.status === 'assigned'
-            ? players.find(name => playerKey(name) === playerKey(guess.player)) || guess.player
+            ? single ? players.find(name => playerKey(name) === playerKey(single.player)) ?? single.player : `${guess.players.length} players`
             : guess && presenceLabels[guess.status];
+          const confidence = single?.confidence ?? (guess?.status !== 'assigned' ? guess?.confidence : undefined);
           const statusId = `role-guess-${encodeURIComponent(role)}`;
           return <button type="button" className="role-tile" key={role} onClick={() => openRole(role)} data-guess={confirmed ? 'assigned' : guess?.status}
             aria-label={roleName(role)} aria-describedby={status ? statusId : undefined}>
             <span className="role-icon"><RoleIcon role={role} /></span><span className="role-tile-name">{roleName(role)}</span>
-            {status && <small id={statusId}>{status}{guess && <> · {guess.confidence}</>}</small>}
+            {status && <small id={statusId}>{status}{!confirmed && confidence && <> · {confidence}</>}</small>}
           </button>;
         })}</div> : <p className="reference-empty">All entries in this section are hidden.</p>}
       </section>;

@@ -255,6 +255,8 @@ select { max-width: 100%; }
 .day-list small { display: block; color: var(--muted); }
 .day-row-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .day-vote-status { padding: 0 14px 12px; }
+.execution-game-over { margin: 0 14px 14px; padding: 12px 14px; border-radius: 8px; background: #c62030; color: #fff; overflow-wrap: anywhere; }
+.execution-game-over h3 { font-size: 18px; margin-bottom: 3px; }
 .town-vote { padding: 9px 12px; margin: 8px 0; }
 .night-layout .workspace-side { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; scrollbar-width: thin; }
 .night-alert { color: var(--rose); border: 1px solid #734652; border-radius: 8px; background: #332431; padding: 9px 12px; font-size: 15px; }
@@ -490,8 +492,7 @@ select { max-width: 100%; }
 .player-name-button { min-height: 32px; border: 0; padding: 0; background: transparent; color: var(--text); font-weight: 650; text-align: left; text-decoration: underline; text-decoration-color: var(--subtle); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .player-name-button:disabled { text-decoration: none; }
 .town-role-line { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; max-width: 100%; }
-.town-role-slot { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
-.town-role-dot { color: var(--muted); }
+.town-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .town-role-link, .town-trait-guess { display: inline-flex; align-items: center; gap: 4px; min-width: 0; min-height: 30px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--badge-color, var(--muted)); font-size: 12px; text-align: left; overflow-wrap: anywhere; }
 .town-role-link { font-weight: 650; }
 .town-role-link[data-role-category='Townsfolk'] { --badge-color: var(--townsfolk-color); }
@@ -562,8 +563,9 @@ select { max-width: 100%; }
 .trait-options { justify-self: end; display: grid; gap: 2px; width: min(232px, 100%); padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .trait-options .button { justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; min-height: 40px; padding: 4px 8px; border-color: transparent; background: transparent; text-align: left; white-space: normal; }
 .trait-options small { font-size: 11px; color: var(--muted); }
-.trait-guess-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.trait-guess-list, .role-assignment-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .trait-guess-row { display: grid; gap: 5px; padding: 7px 9px 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--panel); }
+.role-assignment-list strong { overflow-wrap: anywhere; }
 .trait-remove { min-width: 36px; font-size: 19px; line-height: 1; }
 .trait-name-link { min-height: 32px; padding: 0; border: 0; background: transparent; color: var(--text); font-weight: 650; text-decoration: underline; text-decoration-color: var(--subtle); text-underline-offset: 3px; }
 .role-details { display: grid; gap: 8px; }

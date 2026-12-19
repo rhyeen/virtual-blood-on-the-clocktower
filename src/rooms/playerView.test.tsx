@@ -439,7 +439,7 @@ test('role guesses, filtering, and confidence stay in sync with Town and survive
   fireEvent.click(within(screen.getByRole('dialog', { name: contact.name })).getByRole('button', { name: 'Close' }));
   const averyRow = screen.getAllByRole('listitem').find(row => within(row).queryByRole('button', { name: 'Avery Lee' }));
   expect(averyRow).toHaveTextContent('Grandparent');
-  expect(within(averyRow!).getByText('·', { exact: true })).toBeVisible();
+  expect(within(averyRow!).queryByText('·', { exact: true })).not.toBeInTheDocument();
   fireEvent.click(within(averyRow!).getByRole('button', { name: /Recluse.*Confidence/ }));
   const rosterTrait = within(screen.getByRole('dialog', { name: 'Recluse' }));
   expect(rosterTrait.getByText(/You may register as evil/)).toBeVisible();
@@ -454,6 +454,57 @@ test('role guesses, filtering, and confidence stay in sync with Town and survive
   expect(screen.getByRole('button', { name: /Grandparent.*Confidence/ })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Roles' }));
   expect(screen.getByRole('button', { name: 'Ravenkeeper' })).toHaveAccessibleDescription('In Game · !');
+});
+
+test('a role can be guessed for several players from Town and Roles with separate confidence', () => {
+  const another = { name: 'Casey Lin', killed: false, finalVoteUsed: false };
+  const third = { name: 'Sam Rivera', killed: false, finalVoteUsed: false };
+  const withPlayers = { ...room, players: [...room.players, another, third] };
+  localStorage.setItem(`clocktower:${id}:${room.selfId}:deductions`, JSON.stringify({
+    guesses: { Spy: { status: 'assigned', player: contact.name, confidence: '?' } },
+  }));
+  const show = (name: string) => fireEvent.click(screen.getByRole('button', { name, exact: true }));
+  const openPlayer = (name: string) => {
+    show(name);
+    return within(screen.getByRole('dialog', { name }));
+  };
+  const checkSpy = (player: string, confidence: string) => {
+    const row = screen.getByRole('button', { name: player, exact: true }).closest('li')!;
+    const spy = within(row).getByRole('button', { name: /Spy.*Confidence/ });
+    expect(within(spy).getByLabelText(`Confidence ${confidence}`, { exact: true })).toBeVisible();
+    expect(spy.querySelector('svg')).toBeInTheDocument();
+  };
+  const first = view(withPlayers);
+  const casey = openPlayer(another.name);
+  fireEvent.change(casey.getByRole('combobox', { name: 'Role guess' }), { target: { value: 'Spy' } });
+  fireEvent.click(casey.getByRole('button', { name: 'Certain (!)' }));
+  show('Close');
+  checkSpy(contact.name, '?');
+  checkSpy(another.name, '!');
+
+  show('Roles');
+  expect(screen.getByRole('button', { name: 'Spy' })).toHaveAccessibleDescription('2 players');
+  show('Spy');
+  const spy = within(screen.getByRole('dialog', { name: 'Spy' }));
+  fireEvent.change(spy.getByRole('combobox', { name: 'Your guess' }), { target: { value: `player:${third.name}` } });
+  const samConfidence = within(spy.getByRole('group', { name: `Confidence for ${third.name} as Spy` }));
+  fireEvent.click(samConfidence.getByRole('button', { name: 'Unsure (??)', exact: true }));
+  fireEvent.click(spy.getByRole('button', { name: `Remove ${another.name}` }));
+  show('Close');
+  show('Town');
+  checkSpy(contact.name, '?');
+  checkSpy(third.name, '??');
+  expect(within(screen.getByRole('button', { name: another.name, exact: true }).closest('li')!).getByRole('button', { name: 'Unknown' })).toBeVisible();
+
+  first.unmount();
+  view(withPlayers);
+  checkSpy(contact.name, '?');
+  checkSpy(third.name, '??');
+  const sam = openPlayer(third.name);
+  fireEvent.change(sam.getByRole('combobox', { name: 'Role guess' }), { target: { value: 'Bedmaker' } });
+  show('Close');
+  checkSpy(contact.name, '?');
+  expect(within(screen.getByRole('button', { name: third.name, exact: true }).closest('li')!).getByRole('button', { name: /Bedmaker/ })).toBeVisible();
 });
 
 test('the player’s role and known traits are fixed and only hidden traits can be guessed for yourself', () => {
@@ -475,8 +526,12 @@ test('the player’s role and known traits are fixed and only hidden traits can 
   fireEvent.click(own.getByRole('button', { name: 'Close' }));
   const selfRow = screen.getAllByRole('listitem').find(row => within(row).queryByRole('button', { name: 'Jordan Reyes (You)' }));
   expect(selfRow).toHaveTextContent('Oracle');
-  expect(within(selfRow!).getByText('Drunk')).toBeVisible();
-  fireEvent.click(within(selfRow!).getByRole('button', { name: 'Saint' }));
+  const selfRole = within(selfRow!).getByRole('button', { name: 'Oracle' });
+  const knownTrait = within(selfRow!).getByRole('button', { name: 'Saint' });
+  expect(knownTrait.parentElement).toBe(selfRole.parentElement);
+  expect(within(selfRow!).getByText('Drunk').parentElement).toBe(selfRole.parentElement);
+  expect(within(selfRow!).queryByText('·', { exact: true })).not.toBeInTheDocument();
+  fireEvent.click(knownTrait);
   const saint = within(screen.getByRole('dialog', { name: 'Saint' }));
   expect(saint.getByText('If you are executed, the good team loses.')).toBeVisible();
   fireEvent.click(saint.getByRole('button', { name: 'Close' }));

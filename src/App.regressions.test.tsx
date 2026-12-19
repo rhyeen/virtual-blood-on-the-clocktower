@@ -53,6 +53,26 @@ describe('gameplay and save regressions', () => {
     expect(screen.getByText('Morgan was executed.')).toBeVisible();
   });
 
+  test('shows why the Saint execution ended the game in the Execution panel, even after reload', () => {
+    const { unmount } = render(<App />);
+    assignPlayers({ Oracle: 'Ollie', Saint: 'Ollie', 'Mad Magician': 'Morgan' });
+    openDay();
+    const panel = () => within(screen.getByRole('region', { name: 'Execution' }));
+    chooseByLabel(panel().getByRole('combobox', { name: 'Player to execute' }), 'Ollie');
+    expect(panel().queryByRole('alert')).not.toBeInTheDocument();
+    clickButton('Finish day');
+    const alert = panel().getByRole('alert');
+    expect(alert).toHaveClass('execution-game-over');
+    expect(within(alert).getByRole('heading', { name: 'Game over' })).toBeVisible();
+    expect(alert).toHaveTextContent('Ollie, the Saint, was executed. The evil team wins.');
+    expect(panel().queryByRole('button', { name: 'Finish day' })).not.toBeInTheDocument();
+
+    unmount();
+    render(<App />);
+    clickButton('Day');
+    expect(panel().getByRole('alert')).toHaveTextContent('Ollie, the Saint, was executed. The evil team wins.');
+  });
+
   test('keeps one accusation per living player for the day and preserves final votes across the night', () => {
     const { unmount } = render(<App />);
     assignPlayers({ Oracle: 'Ollie', Dreamer: 'Dana', Ravenkeeper: 'Rae' });

@@ -83,13 +83,18 @@ export function DayScreen({ day, players, active, settled, finalDay, onAccuse, o
       </ul> : <p className="empty-state">No dead players have a final vote.</p>}
     </section>
     <section className="panel" aria-labelledby="day-execution">
-      <div className="panel-heading"><div><h2 id="day-execution">Execution</h2><p>Finish the day to apply the execution and move to Night.</p></div></div>
+      <div className="panel-heading"><div><h2 id="day-execution">Execution</h2>
+        {active && <p>Finish the day to apply the execution.</p>}
+      </div></div>
       {active ? <div className="day-form">
         <label>Player to execute<select value={execution?.id ?? ''} onChange={event => onExecution(event.target.value || undefined)}>
           <option value="">No execution</option>
           {living.map(player => <option key={player.id} value={player.id}>{player.name}</option>)}
         </select></label>
         <button type="button" className="button button-accent" disabled={!settled} onClick={onFinish}>Finish day</button>
+      </div> : day.executed?.gameOverReason === 'saint' ? <div className="execution-game-over" role="alert">
+        <h3>Game over</h3>
+        <p>{day.executed.name}, the Saint, was executed. The evil team wins.</p>
       </div> : <p className="empty-state">{day.executed ? `${day.executed.name} was executed.` : day.closed ? 'No execution.' : 'Execution is recorded during Day.'}</p>}
     </section>
   </div>;

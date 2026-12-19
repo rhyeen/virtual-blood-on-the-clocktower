@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Game } from '../components/Game';
 import { Contact, GmRoom, Phase, PlayerRoom, PublicPlayer, RoomError, roomPath, roomRequest, storyteller, tokenKey } from './api';
 import { deliveredBluffRoles } from './bluffRoles';
-import { canAssignTo, ChangeGuess, Guesses, playerAssignments, playerKey, traitNames, useDeductions } from './deductions';
+import { canAssignTo, ChangeAssignment, ChangePresence, Guesses, playerAssignments, playerKey, traitNames, useDeductions } from './deductions';
 import { Conversation, ConversationList, needsAttention, savedDirectMessage } from './DirectMessages';
 import { PlayerGuessControls, RoleGuessEditor } from './GuessControls';
 import { MessageReminder, useMessageReminder } from './MessageReminder';
@@ -38,9 +38,7 @@ function TownRoster({ room, players, guesses, bluffs, openPlayer, openRole, open
     {players.length ? <ul className="public-players">
       <li className="storyteller-row"><div className="town-role-line">
         <button className="player-name-button" type="button" disabled={!room?.approved || room.ended} onClick={openStoryteller}>{gameMaster.name}</button>
-        <span className="town-role-slot"><span className="town-role-dot" aria-hidden="true">·</span>
-          <button className="town-role-link" type="button" onClick={openGameMaster}>Game Master</button>
-        </span>
+        <button className="town-role-link" type="button" onClick={openGameMaster}>Game Master</button>
       </div><ContactBadge room={room} contact={gameMaster} /></li>
       {players.map(player => {
         const own = !!room && playerKey(player.name) === playerKey(room.name);
@@ -56,20 +54,18 @@ function TownRoster({ room, players, guesses, bluffs, openPlayer, openRole, open
                 <button className="player-name-button" type="button" onClick={() => openPlayer(player.name)}>{player.name}{own && <span className="you-label"> (You)</span>}</button>
                 {contact && <ContactBadge room={room} contact={contact} />}
               </span>
-              <span className="town-role-slot">
-                {role && <span className="town-role-dot" aria-hidden="true">·</span>}
+              <div className="town-badges">
                 <button className="town-role-link" type="button" data-role-category={roleGroup(role)?.title} onClick={() => openRole(role, own)}>
                   {role ? <><RoleIcon role={role} />{roleName(role)}</> : 'Unknown'}
                   {guess && <span className="town-confidence" aria-label={`Confidence ${guess.guess.confidence}`}>{guess.guess.confidence}</span>}
                 </button>
-              </span>
-              {traits.map(({ role: trait, guess }) => <button key={trait} className="town-trait-guess" type="button" onClick={() => openRole(trait, own)}>
-                {trait}<span className="town-confidence" aria-label={`Confidence ${guess.confidence}`}>{guess.confidence}</span>
-              </button>)}
+                {own && room?.knownTraits?.map(trait => <button key={trait} className="town-trait-guess" type="button"
+                  onClick={() => openRole(trait, true)}>{trait}</button>)}
+                {traits.map(({ role: trait, guess }) => <button key={trait} className="town-trait-guess" type="button" onClick={() => openRole(trait, own)}>
+                  {trait}<span className="town-confidence" aria-label={`Confidence ${guess.confidence}`}>{guess.confidence}</span>
+                </button>)}
+              </div>
             </div>
-            {own && !!room?.knownTraits?.length && <div className="town-role-line">
-              {room.knownTraits.map(trait => <button key={trait} className="town-trait-guess" type="button" onClick={() => openRole(trait, true)}>{trait}</button>)}
-            </div>}
             {own && !!bluffs.length && <BluffRolesLink roles={bluffs} />}
           </div>
           <div className="public-status">
@@ -119,11 +115,22 @@ function PlayerRound({ id, token, data, error }: { id: string; token: string; da
   const playerNames = players.map(player => player.name);
   const knownTraits = data?.knownTraits ?? [];
   const known = data?.role ? [data.role, ...knownTraits] : knownTraits;
-  const guesses: Guesses = Object.fromEntries(Object.entries(deductions.guesses).filter(([role, guess]) => !known.includes(role) &&
-    (guess?.status !== 'assigned' || canAssignTo(role, guess.player, data?.name))));
-  const changeGuess: ChangeGuess = (role, next) => {
-    if (!known.includes(role) && (next?.status !== 'assigned' || canAssignTo(role, next.player, data?.name))) {
-      deductions.changeGuess(role, next);
+  const guesses: Guesses = {};
+  for (const [role, guess] of Object.entries(deductions.guesses)) {
+    if (!guess || known.includes(role)) continue;
+    if (guess.status !== 'assigned') {
+      guesses[role] = guess;
+    } else {
+      const players = guess.players.filter(({ player }) => canAssignTo(role, player, data?.name));
+      if (players.length) guesses[role] = { status: 'assigned', players };
+    }
+  }
+  const changePresence: ChangePresence = (role, next) => {
+    if (!known.includes(role)) deductions.changePresence(role, next);
+  };
+  const changeAssignment: ChangeAssignment = (role, player, change) => {
+    if (!known.includes(role) && canAssignTo(role, player, data?.name)) {
+      deductions.changeAssignment(role, player, change);
     }
   };
   const ownSheet = !!(data && sheet?.kind === 'player' && playerKey(sheet.name) === playerKey(data.name));
@@ -220,11 +227,11 @@ function PlayerRound({ id, token, data, error }: { id: string; token: string; da
         <RoleDetails role={sheet.name} opening={sheet.name === data?.role ? opening : undefined}
           alignment={sheet.name === data?.role ? data.alignment : undefined} />
         {sheet.edit && deductions.ready && !known.includes(sheet.name) && <RoleGuessEditor role={sheet.name} guess={guesses[sheet.name]}
-          players={playerNames.filter(name => canAssignTo(sheet.name, name, data?.name))} change={changeGuess} />}
+          players={playerNames.filter(name => canAssignTo(sheet.name, name, data?.name))} changePresence={changePresence} changeAssignment={changeAssignment} />}
       </>}
       {sheet.kind === 'player' && <>
         {deductions.ready && <PlayerGuessControls player={sheet.name} own={ownSheet} knownTraits={ownSheet ? knownTraits : []} confirmed={known}
-          guesses={guesses} change={changeGuess} openTrait={name => setSheet({ kind: 'role', name, edit: false, returnToPlayer: sheet.name })} />}
+          guesses={guesses} changeAssignment={changeAssignment} openTrait={name => setSheet({ kind: 'role', name, edit: false, returnToPlayer: sheet.name })} />}
         {sheetContact && !data?.ended && <div className="dialog-actions"><button className="button" type="button" onClick={() => {
           setSheet(undefined);
           openContact(sheetContact);

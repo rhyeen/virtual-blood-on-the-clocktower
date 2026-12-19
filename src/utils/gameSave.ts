@@ -67,8 +67,10 @@ function readDay(value: unknown): DayState {
     }
   }
   const execution = value.executed;
-  const executed = isRecord(execution) && typeof execution.id === 'string' && typeof execution.name === 'string'
-    ? { id: execution.id, name: execution.name, role: typeof execution.role === 'string' ? execution.role : undefined } : undefined;
+  const reason = isRecord(execution) ? execution.gameOverReason : undefined;
+  const gameOverReason = reason === 'saint' || reason === 'villain' || reason === 'mastermind' ? reason : undefined;
+  const executed: DayState['executed'] = isRecord(execution) && typeof execution.id === 'string' && typeof execution.name === 'string'
+    ? { id: execution.id, name: execution.name, role: typeof execution.role === 'string' ? execution.role : undefined, gameOverReason } : undefined;
   return { accusations, executed, execution: typeof value.execution === 'string' ? value.execution : undefined,
     poisoned: typeof value.poisoned === 'string' ? value.poisoned : undefined, closed: value.closed === true || undefined,
     activeVote: !value.closed ? accusations.find(entry => entry.voted && entry.accuserId === value.activeVote)?.accuserId : undefined };

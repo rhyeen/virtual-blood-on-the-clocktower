@@ -8,9 +8,9 @@ export const confidenceLevels = [
 
 export type Confidence = typeof confidenceLevels[number]['value'];
 export const presenceLabels = { in: 'In Game', out: 'Out of Game' } as const;
-type Presence = { status: keyof typeof presenceLabels; confidence: Confidence };
-type Assignment = { status: 'assigned'; player: string; confidence: Confidence };
-export type RoleGuess = Presence | Assignment;
+export type Presence = { status: keyof typeof presenceLabels; confidence: Confidence };
+type Assignment = { player: string; confidence: Confidence };
+export type RoleGuess = Presence | { status: 'assigned'; players: Assignment[] };
 export type Guesses = Partial<Record<string, RoleGuess>>;
 export type SavedEntry = { id: string; title: string; text: string; at?: string };
 export type PlayerEntries = {
@@ -19,7 +19,8 @@ export type PlayerEntries = {
   remember: (entries: SavedEntry[], discardDrafts?: string[]) => void;
 };
 type Deductions = { guesses: Guesses; hideExcluded: boolean; notes: Partial<Record<string, string>>; drafts: SavedEntry[]; sent: SavedEntry[] };
-export type ChangeGuess = (role: string, next?: RoleGuess) => void;
+export type ChangePresence = (role: string, next?: Presence) => void;
+export type ChangeAssignment = (role: string, player: string, change: { confidence?: Confidence } | null) => void;
 
 const initial: Deductions = { guesses: {}, hideExcluded: false, notes: {}, drafts: [], sent: [] };
 const defaultConfidence = confidenceLevels[0].value;
@@ -30,21 +31,35 @@ export const hiddenTraits = ['Drunk'];
 
 export function playerAssignments(guesses: Guesses, player: string) {
   const name = playerKey(player);
-  return Object.entries(guesses).flatMap(([role, guess]) =>
-    guess?.status === 'assigned' && playerKey(guess.player) === name ? [{ role, guess }] : []);
+  return Object.entries(guesses).flatMap(([role, guess]) => {
+    const assignment = guess?.status === 'assigned' && guess.players.find(entry => playerKey(entry.player) === name);
+    return assignment ? [{ role, guess: assignment }] : [];
+  });
 }
 
 export function canAssignTo(role: string, player: string, ownName?: string) {
   return !ownName || playerKey(player) !== playerKey(ownName) || hiddenTraits.includes(role);
 }
 
+function readConfidence(value: unknown) {
+  return confidenceLevels.find(level => level.value === value)?.value ?? defaultConfidence;
+}
+
 function readGuess(value: unknown): RoleGuess | undefined {
   if (!value || typeof value !== 'object' || !('status' in value)) return;
-  const confidence = confidenceLevels.find(level => 'confidence' in value && level.value === value.confidence)?.value ?? defaultConfidence;
-  if (value.status === 'in' || value.status === 'out') return { status: value.status, confidence };
-  if (value.status === 'assigned' && 'player' in value && typeof value.player === 'string' && playerKey(value.player)) {
-    return { status: 'assigned', player: value.player, confidence };
+  if (value.status === 'in' || value.status === 'out') {
+    return { status: value.status, confidence: readConfidence('confidence' in value && value.confidence) };
   }
+  if (value.status !== 'assigned') return;
+  // Older saves stored a single player on the role record.
+  const entries: unknown[] = 'players' in value && Array.isArray(value.players) ? value.players : [value];
+  const players = new Map<string, Assignment>();
+  for (const entry of entries) {
+    if (entry && typeof entry === 'object' && 'player' in entry && typeof entry.player === 'string' && playerKey(entry.player)) {
+      players.set(playerKey(entry.player), { player: entry.player, confidence: readConfidence('confidence' in entry && entry.confidence) });
+    }
+  }
+  if (players.size) return { status: 'assigned', players: Array.from(players.values()) };
 }
 
 function readEntries(value: unknown): SavedEntry[] {
@@ -68,11 +83,6 @@ function read(key?: string): Deductions | undefined {
   } catch {
     return undefined;
   }
-}
-
-export function assignPlayer(player: string, previous?: RoleGuess): Assignment {
-  const confidence = previous?.status === 'assigned' && playerKey(previous.player) === playerKey(player) ? previous.confidence : defaultConfidence;
-  return { status: 'assigned', player, confidence };
 }
 
 export function guessPresence(status: Presence['status']): Presence {
@@ -139,17 +149,41 @@ export function useDeductions(room: string, player?: string, name?: string, game
     setCurrent({ key, data: next });
   }, [data, key]);
 
-  const changeGuess: ChangeGuess = (role, next) => update(previous => {
+  const changePresence: ChangePresence = (role, next) => update(previous => {
     const guesses = { ...previous.guesses };
-    if (next?.status === 'assigned' && !traitNames.includes(role)) {
-      for (const [other, guess] of Object.entries(guesses)) {
-        if (other !== role && !traitNames.includes(other) && guess?.status === 'assigned' && playerKey(guess.player) === playerKey(next.player)) {
-          guesses[other] = guessPresence('in');
-        }
-      }
-    }
     if (next) guesses[role] = next;
     else delete guesses[role];
+    return { ...previous, guesses };
+  });
+
+  const changeAssignment: ChangeAssignment = (role, player, change) => update(previous => {
+    const guesses = { ...previous.guesses };
+    const name = playerKey(player);
+    const remove = (guess: Extract<RoleGuess, { status: 'assigned' }>): RoleGuess => {
+      const players = guess.players.filter(entry => playerKey(entry.player) !== name);
+      return players.length ? { status: 'assigned', players } : guessPresence('in');
+    };
+    const guess = guesses[role];
+    const current = guess?.status === 'assigned' ? guess.players : [];
+    const existing = current.find(entry => playerKey(entry.player) === name);
+    if (change === null) {
+      if (!existing || guess?.status !== 'assigned') return previous;
+      guesses[role] = remove(guess);
+    } else {
+      if (change.confidence !== undefined && !existing) return previous;
+      const trait = traitNames.includes(role);
+      if (!trait) {
+        for (const [other, assigned] of Object.entries(guesses)) {
+          if (other !== role && !traitNames.includes(other) && assigned?.status === 'assigned' &&
+            assigned.players.some(entry => playerKey(entry.player) === name)) guesses[other] = remove(assigned);
+        }
+      }
+      const assignment = { player, confidence: change.confidence ?? existing?.confidence ?? defaultConfidence };
+      const players = trait ? [assignment] : existing
+        ? current.map(entry => entry === existing ? assignment : entry)
+        : [...current, assignment];
+      guesses[role] = { status: 'assigned', players };
+    }
     return { ...previous, guesses };
   });
 
@@ -173,7 +207,7 @@ export function useDeductions(room: string, player?: string, name?: string, game
       drafts: previous.drafts.filter(entry => !discardDrafts.includes(entry.id)) };
   }), [update]);
 
-  return { ...data, ready: !!key, changeGuess, setHideExcluded: (hideExcluded: boolean) => update(previous => ({ ...previous, hideExcluded })),
+  return { ...data, ready: !!key, changePresence, changeAssignment, setHideExcluded: (hideExcluded: boolean) => update(previous => ({ ...previous, hideExcluded })),
     noteFor: (name: string) => data.notes[noteKey(name)] ?? '', setNote, savedOnDevice: unavailable.current !== key,
     draftFor: (id: string) => data.drafts.find(entry => entry.id === id)?.text ?? '', saveDraft, remember };
 }
