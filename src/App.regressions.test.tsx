@@ -58,14 +58,17 @@ describe('gameplay and save regressions', () => {
     assignPlayers({ Oracle: 'Ollie', Saint: 'Ollie', 'Mad Magician': 'Morgan' });
     openDay();
     const panel = () => within(screen.getByRole('region', { name: 'Execution' }));
+    const dayControls = within(screen.getByRole('region', { name: 'Day controls' }));
+    expect(dayControls.getByText('No execution selected.')).toBeVisible();
     chooseByLabel(panel().getByRole('combobox', { name: 'Player to execute' }), 'Ollie');
+    expect(dayControls.getByText('Execution · Ollie')).toBeVisible();
     expect(panel().queryByRole('alert')).not.toBeInTheDocument();
     clickButton('Finish day');
     const alert = panel().getByRole('alert');
     expect(alert).toHaveClass('execution-game-over');
     expect(within(alert).getByRole('heading', { name: 'Game over' })).toBeVisible();
     expect(alert).toHaveTextContent('Ollie, the Saint, was executed. The evil team wins.');
-    expect(panel().queryByRole('button', { name: 'Finish day' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Day controls' })).not.toBeInTheDocument();
 
     unmount();
     render(<App />);

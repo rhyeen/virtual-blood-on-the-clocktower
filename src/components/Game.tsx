@@ -16,6 +16,7 @@ import { AtNightScreen } from './AtNightScreen';
 import { MAX_BLUFF_ROLES } from './BluffRoles';
 import { DayScreen } from './DayScreen';
 import { EndGameScreen } from './EndGameScreen';
+import { PhaseFinishBar } from './PhaseFinishBar';
 import { PlayerScreen, TraitPanel } from './PlayerScreen';
 import { playerNameKey } from './PlayerAssignment';
 import { RosterPlayer } from './PlayerReference';
@@ -615,7 +616,15 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     setPromptProgress({ turn, sent: [], skipped: [], deadAtStart });
     seenAnswers.current.clear();
   };
+  const resolveNightAndClearChoices = () => {
+    commitNight();
+    [setDrunkFromBardChoice, setPoisonerChoice, setSpyChoice, setHeroChoice, setClericChoice, setMadMagicianChoice,
+      setGrimReaperChoice, setVampireSpawnChoice, setVampireChoice, setAssassinChoice, setRavenkeeperChoice]
+      .forEach(setChoice => setChoice(undefined));
+    [setBardChoices, setFortuneTellerChoices, setBedmakerChoices].forEach(setChoice => setChoice([undefined, undefined]));
+  };
   const dayPlayers = playerStates;
+  const execution = dayPlayers.find(player => player.id === day.execution && !player.publicDead);
   const dayActive = live.phase === 'day' && !day.closed && !winner;
   const recordAccusation = (accuserId: string, accusedId: string) => {
     const accuser = dayPlayers.find(player => player.id === accuserId && !player.publicDead);
@@ -635,7 +644,6 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   };
   const finishDay = () => {
     if (!dayActive || !transitionReady) return;
-    const execution = dayPlayers.find(player => player.id === day.execution && !player.publicDead);
     const result = resolveDayExecution({ ...nightInput, executed: execution?.id, poisoned: day.poisoned });
     const target = result.target;
     const gameOverReason = result.verdict === 'good' || result.verdict === 'evil' ? result.reason : undefined;
@@ -796,8 +804,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
           : screen === 'atNight' ? 'workspace-night' : 'workspace-grid'}>
           {split && <div className="split-roster">{rosterPanel}</div>}
           {screen === 'players' && rosterPanel}
-          {screen === 'day' && <DayScreen key={live.turn} day={day} players={dayPlayers} active={dayActive} settled={transitionReady}
-            finalDay={mastermindDay && dayActive} onAccuse={recordAccusation} onVote={changeDayVote} onFinish={finishDay}
+          {screen === 'day' && <DayScreen key={live.turn} day={day} players={dayPlayers} active={dayActive}
+            finalDay={mastermindDay && dayActive} onAccuse={recordAccusation} onVote={changeDayVote}
             onRemoveAccusation={id => setDay(current => ({ ...current, accusations: current.accusations.filter(entry => entry.accuserId !== id || entry.voted) }))}
             onExecution={id => setDay(current => ({ ...current, execution: id }))}
             onFinalVote={(id, finalVoteUsed) => setPlayerStates(current => current.map(player => player.id === id && player.publicDead
@@ -834,9 +842,8 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
               sidebar={screen === 'atNight' ? sidebar : <></>}
               sharedRoom={!!online}
               delivery={live.phase === 'night' ? deliveryProps : undefined}
-              onFinishNight={live.phase === 'night' ? () => changePhase('day') : undefined}
-              allowReset={!online && live.phase === 'lobby'}
-              night={night} playerId={idFor} isPublicDead={name => !!stateFor(name)?.publicDead} onResolve={commitNight}
+              onResetNight={!online && live.phase === 'lobby' ? resolveNightAndClearChoices : undefined}
+              night={night} playerId={idFor} isPublicDead={name => !!stateFor(name)?.publicDead}
               confirmOutcome={(id, dead, publicDead) => {
                 if (!online && live.phase === 'lobby' && !offlineDeadAtStart) setOfflineDeadAtStart(actualDeaths);
                 const player = playerStates.find(entry => entry.id === id);
@@ -853,7 +860,6 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
                 setPlayerStates(current => current.map(player => player.id === id
                   ? { ...player, dead, publicDead: publicDead || grimSurvivedBy.includes(id) } : player));
               }}
-              finishDisabled={live.phase === 'night' && !canFinish}
               ravenkeeperChoice={ravenkeeperChoice}
               setRavenkeeperChoice={setRavenkeeperChoice}
               fortuneTellerRegisterChoice={fortuneTellerRegisterChoice}
@@ -892,10 +898,16 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
           }
           {screen !== 'atNight' && screen !== 'endGame' && !split && <aside className="workspace-side" aria-label="Game details">{sidebar}</aside>}
         </div>
-        {live.phase === 'opening' && targetPhase === 'opening' && <section className="panel night-toolbar phase-footer" aria-label="Opening controls">
-          <p>{canFinish ? 'Continue to Day when the opening is ready.' : 'Complete the opening actions to continue.'}</p>
-          <button type="button" className="button button-accent" disabled={!canFinish} onClick={() => changePhase('day')}>Finish opening</button>
-        </section>}
+        {targetPhase === live.phase && <>
+          {live.phase === 'opening' && <PhaseFinishBar phase="opening" disabled={!canFinish}
+            hint={canFinish ? 'Continue to Day when the opening is ready.' : 'Complete the opening actions to continue.'}
+            onFinish={() => changePhase('day')} />}
+          {dayActive && <PhaseFinishBar phase="day" disabled={!transitionReady}
+            hint={execution ? `Execution · ${execution.name}` : 'No execution selected.'} onFinish={finishDay} />}
+          {live.phase === 'night' && <PhaseFinishBar phase="night" disabled={!canFinish}
+            hint={canFinish ? 'Review the night outcomes before continuing to Day.' : 'Complete the night actions to continue.'}
+            onFinish={() => { resolveNightAndClearChoices(); changePhase('day'); }} />}
+        </>}
         </>}
       </main>
       {online && roomSettings && <GmRoomSettings auth={online.credentials} room={online.room} phase={live.phase} startHandoff={online.startHandoff}

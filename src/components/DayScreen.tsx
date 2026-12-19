@@ -6,17 +6,15 @@ interface Props {
   day: DayState;
   players: PlayerState[];
   active: boolean;
-  settled: boolean;
   finalDay: boolean;
   onAccuse: (accuser: string, accused: string) => void;
   onRemoveAccusation: (accuser: string) => void;
   onVote: (accuser?: string) => void;
   onFinalVote: (id: string, used: boolean) => void;
   onExecution: (id?: string) => void;
-  onFinish: () => void;
 }
 
-export function DayScreen({ day, players, active, settled, finalDay, onAccuse, onRemoveAccusation, onVote, onFinalVote, onExecution, onFinish }: Props) {
+export function DayScreen({ day, players, active, finalDay, onAccuse, onRemoveAccusation, onVote, onFinalVote, onExecution }: Props) {
   const [accuser, setAccuser] = useState('');
   const [accused, setAccused] = useState('');
   const living = players.filter(player => !player.publicDead);
@@ -91,7 +89,6 @@ export function DayScreen({ day, players, active, settled, finalDay, onAccuse, o
           <option value="">No execution</option>
           {living.map(player => <option key={player.id} value={player.id}>{player.name}</option>)}
         </select></label>
-        <button type="button" className="button button-accent" disabled={!settled} onClick={onFinish}>Finish day</button>
       </div> : day.executed?.gameOverReason === 'saint' ? <div className="execution-game-over" role="alert">
         <h3>Game over</h3>
         <p>{day.executed.name}, the Saint, was executed. The evil team wins.</p>

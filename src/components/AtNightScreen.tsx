@@ -23,9 +23,7 @@ interface Props {
   sidebar: ReactElement;
   sharedRoom?: boolean;
   delivery?: DeliveryProps;
-  onFinishNight?: () => void;
-  allowReset?: boolean;
-  finishDisabled?: boolean;
+  onResetNight?: () => void;
   ravenkeeperChoice?: string;
   setRavenkeeperChoice: (player: PlayerUndef) => void;
   grandParentChoice: PlayerUndef;
@@ -61,7 +59,6 @@ interface Props {
   playerId: (name?: string) => string | undefined;
   isPublicDead: (name?: string) => boolean;
   confirmOutcome: (id: string, dead: boolean, publicDead: boolean) => void;
-  onResolve: () => void;
   bedmakerChoices: [PlayerUndef, PlayerUndef];
   setBedmakerChoices: (players: [PlayerUndef, PlayerUndef]) => void;
 }
@@ -556,25 +553,6 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
     </div>}
   </div>;
 
-  const reset = () => {
-    props.onResolve();
-    props.setBardChoices([undefined, undefined]);
-    props.setDrunkFromBardChoice(undefined);
-    props.setFortuneTellerChoices([undefined, undefined]);
-    props.setPoisonerChoice(undefined);
-    props.setSpyChoice(undefined);
-    props.setHeroChoice(undefined);
-    props.setClericChoice(undefined);
-    props.setMadMagicianChoice(undefined);
-    props.setGrimReaperChoice(undefined);
-    props.setVampireSpawnChoice(undefined);
-    props.setVampireChoice(undefined);
-    props.setAssassinChoice(undefined);
-    props.setBedmakerChoices([undefined, undefined]);
-    props.setRavenkeeperChoice(undefined);
-    props.onFinishNight?.();
-  };
-
   const actions = props.delivery && buildPhaseActions([
     ...prompts.map(([recipient, message, controls]) => ({
       recipient, contents: [message, controls], impaired: holdResults(recipient), impairment: impairment(recipient),
@@ -617,10 +595,8 @@ export const AtNightScreen: FunctionComponent<Props> = (props): ReactElement => 
           {props.sidebar}
         </aside>
       </div>
-      {(props.onFinishNight || props.allowReset) && <section className="panel night-toolbar" aria-label="Night controls">
-        <p>{props.onFinishNight && (props.finishDisabled ? 'Complete the night actions to continue.' : 'Review the night outcomes before continuing to Day.')}</p>
-        <button type="button" className={props.onFinishNight ? 'button button-accent' : 'button'} disabled={props.finishDisabled}
-          onClick={reset}>{props.onFinishNight ? 'Finish night' : 'Reset Night Phase'}</button>
+      {props.onResetNight && <section className="panel night-toolbar" aria-label="Night controls">
+        <button type="button" className="button" onClick={props.onResetNight}>Reset Night Phase</button>
       </section>}
     </div>
   );
