@@ -4,13 +4,15 @@ import { Character, Trait } from '../entities/characters';
 interface Props {
   recipient: Character | Trait;
   impairment?: string;
+  anchor?: string;
+  returnToQueue?: boolean;
   controls?: ReactNode;
   children: ReactNode;
 }
 
-export function PromptCard({ recipient, impairment, controls, children }: Props) {
+export function PromptCard({ recipient, impairment, controls, children, anchor, returnToQueue }: Props) {
   return (
-    <article className="prompt-card" data-alignment={recipient instanceof Character ? recipient.type : undefined}>
+    <article className="prompt-card" id={anchor} tabIndex={anchor ? -1 : undefined} data-alignment={recipient instanceof Character ? recipient.type : undefined}>
       <header className="prompt-header">
         <strong>{recipient.player}</strong>
         <span className="prompt-role">{recipient.role}:</span>
@@ -18,6 +20,7 @@ export function PromptCard({ recipient, impairment, controls, children }: Props)
       </header>
       <div className="prompt-message">{children}</div>
       {controls && <div className="prompt-controls">{controls}</div>}
+      {returnToQueue && <a className="prompt-back" href="#prompt-queue">Back to prompt order</a>}
     </article>
   );
 }

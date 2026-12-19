@@ -1,11 +1,13 @@
 import { fireEvent, screen, within } from '@testing-library/react';
+import { localGameKey } from '../utils/gameSave';
 
 export function clickButton(name: string) {
   fireEvent.click(screen.getByRole('button', { name, exact: true }));
 }
 
 export function record(role: string) {
-  return within(screen.getByText(role, { exact: true }).parentElement!);
+  const field = screen.getByRole('textbox', { name: label => label === `${role} player` || label === `${role} trait player` });
+  return within(field.closest<HTMLElement>('.character-row, .trait-row')!);
 }
 
 export function assignPlayers(assignments: Record<string, string>) {
@@ -34,16 +36,6 @@ export function results() {
   return within(screen.getByRole('region', { name: 'Resulting Deaths' }));
 }
 
-export function saveField() {
-  return screen.getByRole('textbox', { name: 'Game snapshot JSON' }) as HTMLTextAreaElement;
-}
-
-export function saveGame() {
-  clickButton('Save Game');
-  return saveField().value;
-}
-
-export function loadGame(json: string) {
-  fireEvent.change(saveField(), { target: { value: json } });
-  clickButton('Load Game');
+export function savedGame() {
+  return localStorage.getItem(localGameKey)!;
 }

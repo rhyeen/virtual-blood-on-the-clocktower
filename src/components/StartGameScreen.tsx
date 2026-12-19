@@ -1,8 +1,11 @@
-import { ChangeEvent, FunctionComponent, ReactElement, useState } from 'react';
+import { ChangeEvent, FunctionComponent, ReactElement, useMemo, useState } from 'react';
 import { Character, Trait } from '../entities/characters';
+import { buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptAnchor, promptDelivery, promptKey } from '../rooms/delivery';
 import { hasDistinctPlayers } from '../utils/playerChoices';
 import { shuffleArray } from '../utils/shuffle';
 import { StorytellerText } from './StorytellerText';
+import { bluffAnnouncement } from '../rooms/bluffRoles';
+import { MAX_BLUFF_ROLES } from './BluffRoles';
 import { CopyFeedback, PromptCard } from './PromptCard';
 import { CopyText } from './CopyText';
 
@@ -14,6 +17,9 @@ const NULL = '_NULL';
 interface Props {
   characters: Character[];
   traits: Trait[];
+  bluffRoles: Character[];
+  sharedRoom?: boolean;
+  delivery?: DeliveryProps;
   gossipmongerChoices: [PlayerUndef, PlayerUndef];
   setGossipmongerChoices: (players: [PlayerUndef, PlayerUndef]) => void;
   investigatorChoice: PlayerUndef;
@@ -55,11 +61,30 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   const players = playerCharacters.map(c => c.player || '');
   const minion = chs.find(c => c.type === 'minion' && c.player);
   const villain = chs.find(c => c.type === 'villain' && c.player);
-  const unusedGood = chs.filter(c => !c.player && c.sharedWithVillainIfUnused);
+  const bluffRoles = props.bluffRoles;
 
-  if (unusedGood.length !== 3) {
+  const investigatorCandidates = useMemo(() => {
+    const candidates = [minion?.player, props.investigatorChoice];
+    shuffleArray(candidates);
+    return candidates;
+  }, [minion?.player, props.investigatorChoice]);
+  const [medicineFirst, medicineSecond] = props.medicineDoctorChoices;
+  const medicineCandidates = useMemo(() => {
+    const candidates = [medicineFirst, medicineSecond];
+    shuffleArray(candidates);
+    return candidates;
+  }, [medicineFirst, medicineSecond]);
+
+  if (!props.sharedRoom && bluffRoles.length !== MAX_BLUFF_ROLES) {
     return <div className="panel empty-state"><StorytellerText text="Must share three Townsfolk with Villain" /></div>;
   }
+
+  const bluffSuggestion = (hasMinion: boolean) => bluffRoles.length ? `
+      ${bluffAnnouncement}
+      ${bluffRoles.map(c => c.role).join(', ')}.
+      Choose a role to blend in with${hasMinion && bluffRoles.length > 1 ? ' and give your Minion a different bluff' : ''}.
+      You will not be given that role’s abilities.
+  ` : '';
 
   if (minion && villain) {
     prompts.push([minion, `
@@ -75,20 +100,14 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
       ${minion.player} is your Minion and they are the ${minion.role}.
       They know who you are and you should plan together secretly.
 
-      Here are some Townsfolk roles that no one else has:
-      ${unusedGood.map(c => c.role).join(', ')}.
-      I suggest you choose one and do your best to blend in as that role and provide a different one to your Minion for the same purpose.
-      You will not be given that role's abilities so choose wisely as some will be easier to disprove than others.
+      ${bluffSuggestion(true)}
     `, undefined]);
   } else if (villain) {
     prompts.push([villain, `
       You are the Villain.
       You are on the evil team and you have no teammates.
 
-      Here are some Townsfolk roles that no one else has:
-      ${unusedGood.map(c => c.role).join(', ')}
-      I suggest you choose one and do your best to blend in as that role and provide a different one to your Minion for the same purpose.
-      You will not be given that role's abilities so choose wisely as some will be easier to disprove than others.
+      ${bluffSuggestion(false)}
     `, undefined]);
   }
 
@@ -124,6 +143,8 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
         <select
           className="playerChoice"
           aria-label="Gossipmonger first player"
+          data-action="gossipmonger-0"
+          data-other-player
           value={props.gossipmongerChoices[0]}
           onChange={(e) => props.setGossipmongerChoices([
             selectPlayer(e),
@@ -131,11 +152,13 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[1]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[1]} data-sibling-selection={p === props.gossipmongerChoices[1]}>{p}</option>)}
         </select>
         <select
           className="playerChoice"
           aria-label="Gossipmonger second player"
+          data-action="gossipmonger-1"
+          data-other-player
           value={props.gossipmongerChoices[1]}
           onChange={(e) => props.setGossipmongerChoices([
             props.gossipmongerChoices[0],
@@ -143,26 +166,23 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[0]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[0]} data-sibling-selection={p === props.gossipmongerChoices[0]}>{p}</option>)}
         </select>
-        {!!response && <CopyText text={response} onCopy={copyText} />}
+        {!!response && <CopyText deliver="result" text={response} onCopy={copyText} />}
       </div>
     )]);
   }
 
   const investigator = chs.find(c => c.role === 'Investigator' && c.player);
-  if (investigator) {
-    if (!minion) {
+  if (investigator && !minion) {
+    if (!props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Cannot have an investigator without a minion." /></div>;
     }
-    const registersAsMinion = [
-      minion.player,
-      props.investigatorChoice,
-    ];
-    shuffleArray(registersAsMinion);
+    prompts.push([investigator, <StorytellerText text="Assign a Minion to generate the Investigator’s opening clue." />, undefined]);
+  } else if (investigator && minion) {
     prompts.push([investigator, props.investigatorChoice ? `
       You are the Investigator.
-      You know that either ${registersAsMinion[0]} or ${registersAsMinion[1]} is the ${minion?.role} Minion.
+      You know that either ${investigatorCandidates[0]} or ${investigatorCandidates[1]} is the ${minion?.role} Minion.
     ` : <StorytellerText text="Select a player to appear to be the minion" />, (
       <div className="choice-row">
         <select
@@ -190,14 +210,9 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
 
   const medicineDoctor = chs.find(c => c.role === 'Medicine Doctor' && c.player);
   if (medicineDoctor) {
-    const registersAsRole = [
-      props.medicineDoctorChoices[0],
-      props.medicineDoctorChoices[1],
-    ];
-    shuffleArray(registersAsRole);
     prompts.push([medicineDoctor, hasDistinctPlayers(props.medicineDoctorChoices) ? `
       You are the Medicine Doctor.
-      You know that either ${registersAsRole[0]} or ${registersAsRole[1]} is the ${charUndef(props.medicineDoctorChoices[0])?.role} Townsfolk.
+      You know that either ${medicineCandidates[0]} or ${medicineCandidates[1]} is the ${charUndef(props.medicineDoctorChoices[0])?.role} Townsfolk.
     ` : <StorytellerText text="Select a Townsfolk and another player to appear as that Townsfolk" />, (
       <div className="choice-row">
         <select
@@ -258,7 +273,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           onChange={(e) => props.setGrandParentChoice(selectPlayer(e))}
         >
           <option value={''} key="_NULL">Select Grandchild</option>
-          {playerCharacters.filter(c => c.isGood).map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
+          {playerCharacters.filter(c => c.isGood && c.player !== grandParent.player).map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
         </select>
       </div>
     )]);
@@ -293,6 +308,8 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
         <select
           className="playerChoice"
           aria-label="Townguard first player"
+          data-action="townguard-0"
+          data-other-player
           value={props.townguardChoices[0]}
           onChange={(e) => props.setTownguardChoices([
             selectPlayer(e),
@@ -300,11 +317,13 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[1]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[1]} data-sibling-selection={p === props.townguardChoices[1]}>{p}</option>)}
         </select>
         <select
           className="playerChoice"
           aria-label="Townguard second player"
+          data-action="townguard-1"
+          data-other-player
           value={props.townguardChoices[1]}
           onChange={(e) => props.setTownguardChoices([
             props.townguardChoices[0],
@@ -312,7 +331,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           ])}
         >
           <option value={''} key="_NULL">Select Player</option>
-          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[0]}>{p}</option>)}
+          {players.map(p => <option value={p} key={p} disabled={p === props.townguardChoices[0]} data-sibling-selection={p === props.townguardChoices[0]}>{p}</option>)}
         </select>
       </div>
     )]);
@@ -333,7 +352,8 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           onChange={(e) => props.setFortuneTellerChoice(selectPlayer(e))}
         >
           <option value={''} key="_NULL">Select Register as Villain</option>
-          {playerCharacters.filter(c => c.type !== 'villain').map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
+          {playerCharacters.filter(c => c.type !== 'villain' && !trs.some(trait => trait.role === 'Recluse' && trait.player === c.player))
+            .map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
         </select>
       </div>
     )]);
@@ -404,21 +424,20 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
 
   const madMagician = chs.find(c => c.role === 'Mad Magician' && c.player);
   if (madMagician) {
-    if (!minion) {
+    if (!minion && !props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Mad Magician requires a minion." /></div>
     }
     prompts.push([madMagician, `
       You are the Mad Magician.
       Each night, I'll ask you to choose a player.
       That player dies.
-      You may choose yourself; if you do, your Minion, ${minion.player}, will become the Mad Magician,
-      replacing their current role.
+      ${minion ? `You may choose yourself; if you do, your Minion, ${minion.player}, will become the Mad Magician, replacing their current role.` : ''}
     `, undefined]);
   }
 
   const grimReaper = chs.find(c => c.role === 'Grim Reaper' && c.player);
   if (grimReaper) {
-    if (!minion) {
+    if (!minion && !props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Grim Reaper requires a minion." /></div>
     }
     prompts.push([grimReaper, `
@@ -433,10 +452,12 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   }
 
   const vampire = chs.find(c => c.role === 'Vampire' && c.player);
-  if (vampire) {
-    if (minion) {
+  if (vampire && minion) {
+    if (!props.sharedRoom) {
       return <div className="panel empty-state"><StorytellerText text="Vampire cannot start with a minion." /></div>
     }
+    prompts.push([vampire, <StorytellerText text="Clear the Minion assignment to generate the Vampire’s opening prompt." />, undefined]);
+  } else if (vampire) {
     prompts.push([vampire, `
       You are the Vampire.  You do not start with any Minions, but you can gain them.  When you do, and you'll know you do base on your ability, I advise you to secretly plan with your new Minion(s).
       Right now, choose a player.  If that player is executed (aka, voted by the group for death) the next day, they become a Vampire Spawn at the start of the next night.
@@ -499,28 +520,44 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
     if (!rolePromptByPlayer.has(trait.player)) prompts.push([trait, text, undefined]);
   });
 
+  const cards = prompts.map(([recipient, message, controls], index) => {
+    const copyableMessages = typeof message === 'string' ? [message] : [];
+    if (rolePromptByPlayer.get(recipient.player) === index) {
+      copyableMessages.push(...traitPrompts.filter(([trait]) => trait.player === recipient.player).map(([, text]) => text));
+    }
+    const copyableText = copyableMessages.map(text => text.trim()).join('\n\n');
+    const impaired = recipient.isDrunk(trs);
+    const clue = ['Investigator', 'Medicine Doctor', 'Grandparent'].includes(recipient.role);
+    const body = <>
+      {typeof message !== 'string' && <div>{message}</div>}
+      {copyableText && <CopyText onCopy={copyText} text={copyableText} deliver={clue ? 'result' : 'prompt'} />}
+    </>;
+    const preparation = typeof message !== 'string' && message.type === StorytellerText ? message.props.text : undefined;
+    return { recipient, impaired, body, controls, preparation };
+  });
+
   return (
     <section className="panel phase-panel" aria-labelledby="opening-title">
       <div className="panel-heading">
-        <div><h2 id="opening-title">Player messages</h2><p>Set up any opening clues, then copy messages for private delivery.</p></div>
-        <span className="panel-count">{prompts.length}</span>
+        <div><h2 id="opening-title">Player messages</h2><p>{props.sharedRoom
+          ? 'Review opening messages and set any GM clues. Approved players can reply on their phones once opening is live.'
+          : 'Use Copy to share messages manually. Create an online game to send them to phones.'}</p></div>
+        <span className="panel-count">{cards.length}</span>
       </div>
       <div className="prompt-list">
-        {prompts.map(([recipient, message, controls], index) => {
-          const copyableMessages = typeof message === 'string' ? [message] : [];
-          if (rolePromptByPlayer.get(recipient.player) === index) {
-            copyableMessages.push(...traitPrompts.filter(([trait]) => trait.player === recipient.player).map(([, text]) => text));
-          }
-          const copyableText = copyableMessages.map(text => text.trim()).join('\n\n');
-          return (
-            <PromptCard key={index} recipient={recipient} impairment={recipient.isDrunk(trs) ? 'Drunk' : undefined} controls={controls}>
-              {typeof message !== 'string' && <div>{message}</div>}
-              {copyableText && <CopyText onCopy={copyText} text={copyableText} />}
-            </PromptCard>
-          );
+        {cards.map(({ recipient, impaired, body, controls }, index) => {
+          const delivery = promptDelivery(recipient, props.delivery);
+          const id = promptKey(recipient);
+          const first = cards.findIndex(card => promptKey(card.recipient) === id) === index;
+          return <PromptCard key={index} recipient={recipient} anchor={first ? promptAnchor(id) : undefined} returnToQueue={!!delivery}
+            impairment={impaired ? 'Drunk' : undefined}
+            controls={displayPlayerPrompt(controls, recipient.player, delivery, impaired)}>
+            {displayPlayerPrompt(body, recipient.player, delivery, impaired)}
+          </PromptCard>;
         })}
-        {!prompts.length && <p className="empty-state">Assign roles in Players to generate opening messages.</p>}
+        {!cards.length && <p className="empty-state">Assign roles in Players to generate opening messages.</p>}
       </div>
+      {props.delivery && <PhaseDelivery {...props.delivery} steps={buildPromptSteps(cards.map(card => ({ ...card, contents: [card.body, card.controls] })))} />}
       <CopyFeedback message={copyTextMessage} dismiss={() => setCopyTextMessage('')} />
     </section>
   );

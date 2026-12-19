@@ -34,3 +34,43 @@ See the section about [deployment](https://facebook.github.io/create-react-app/d
 You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
 
 To learn React, check out the [React documentation](https://reactjs.org/).
+
+## Shared game rooms
+
+`npm start` runs the React development server on port 3000 and the room API on loopback port 3001. Open the development server and select **Create online game**, then choose the Game Master name players will see and a GM password. Share the player link with your group. Phones on the same Wi-Fi should use the network address printed by the development command, rather than `localhost`.
+
+Players enter their real names when they join. Approve their phones in **Player Reference** and use those names in the roster and trait dropdowns. On **Town**, players can open their own role and revisit the private instructions they received during opening. **Roles** contains the public role reference. **Message History** shows game messages, responses, and private conversations. Opening and night use a dark theme with a moon. Day uses a light golden theme with a sun. At the start of each night, players see a dismissible reminder to mute their microphones and turn off their cameras in Zoom.
+
+In **Town**, tap a name to edit that player’s role or trait guesses, and tap the role beneath their name to read its details. Your own role and any known traits are set by the storyteller. You can still guess whether you have a hidden trait. In **Roles**, tap a category title to read about that group, or tap a role to choose **In Game**, **Out of Game**, or a player and set your confidence. Guesses and the role filter save on the device for that player and room.
+
+Private player notes sit at the bottom of each player’s details. Notes, guesses, drafts, and your own submitted entries save in the browser for your real name and room. Rejoin with the same name on the same browser and game link to recover them.
+
+On **Start**, choose up to three unused good roles under **Villain bluffs**. Use **Begin opening** or **Begin night**, then **Send next prompt** or the ready action’s **Send to phone** button. Both buttons send the instructions and any required selections together. The queue waits for the current player’s choice and any required GM ruling. The Villain can use **View Your Bluff Roles** in their opening message or beneath their name in Town. A game prompt opens on the recipient’s phone and requires acknowledgment or a choice. Players can use **Hide 15s** and **Open now** to return sooner. Use **Record reply here** to enter a spoken answer or **Skip blocked prompt** when a step cannot be resolved. **Finish night** advances to day.
+
+The GM can switch between **Player Reference** and **Characters** in the roster panel. Both views edit role, stance, killed status, and final vote. In **Player Reference**, select a name to read their role and traits, or use that row to approve a phone, send a message, or remove the player. **Game room** in the left menu holds the invite link and GM name. The trait dropdowns show players’ assigned roles, and night results apply Lucky once per player.
+
+Use **Send bluffs to phone** in **Start → Villain bluffs** or on the Villain’s row in **Player Reference** to send the current list at any point in the game. **View Your Bluff Roles** in Town shows the latest list. When a player switches devices, choose **Replace phone** on their row, have them rejoin with the same real name, and approve the new phone. Their role and game messages follow the existing seat.
+
+When a player submits a choice that expects a result, the prompt stays open with their selections locked. In **Prompt order**, the GM can jump to the active action card, check delivery and acknowledgment status, edit a suggested result, or select **Send result** after recording a reply manually. A result from a phone choice appears in the same prompt. A result from a manual choice opens its own prompt. Both are recorded in **Message History**, and the Bedmaker’s result uses a number from 0 to 2. If removing a target invalidates an earlier choice, the queue returns to that choice and then resumes the later action.
+
+In **Game room**, select **Start a new game**, enter the new room’s GM password, and confirm. This ends the current game for its players and opens a fresh lobby with a new invite link. To resume the previous game, open its direct link and sign in with its original GM password.
+
+Players can tap the GM’s name in **Town** to open a private conversation, or tap a player’s name and choose **Message**. The GM can open **Private messages** to see the full log. Incoming messages addressed to the GM offer **Reply** and **Close** in a pop-up. Messages from the GM can be optional or require an acknowledgment or reply. Players can hide a conversation with an outstanding required response for 15 seconds.
+
+The GM browser automatically saves roster and game changes through the Node.js API. Player browsers check for updates about every 1.2 seconds. Marking a player killed or assigning a visible trait syncs automatically. Saint, Recluse, and Lucky appear privately for the assigned player, while Drunk is hidden. The standalone console at the home page saves its workspace in that browser and restores it when reopened.
+
+Life and final-vote status belong to a player record and survive role changes and phone replacement. Opening and night choices, including replies entered by the GM, are recorded per player, role assignment, and turn. The console and room server share the night rules for eligibility, protection, deaths, and ability use.
+
+## Hosting
+
+For a hosted game, set `DATABASE_URL` to a PostgreSQL connection string and serve the app over HTTPS. The server creates the room table on first use. Game state, seats, and messages persist in PostgreSQL after server restarts. Each room update commits in one transaction, and player notes and guesses stay on the device.
+
+To run without a container, use Node.js 22 as in the `Dockerfile`. Build with `npm ci` and `npm run build`, then start with `npm run serve`. The production server serves both the frontend and the room API. It listens on port 3000 and accepts `PORT` and `HOST` overrides.
+
+Run `CI=true npm run predeploy` before releasing. For releases to PostgreSQL, also run the room suite with `CLOCKTOWER_TEST_DATABASE_URL` pointed at a test database. The suite creates and removes its own schemas.
+
+For Northflank, deploy the repository as a combined service using the root `Dockerfile`, expose HTTP port 3000, and link a PostgreSQL add-on’s connection string as the runtime secret `DATABASE_URL`. The service’s public HTTPS address is the base for GM and player links. [Northflank Node.js hosting guide](https://northflank.com/guides/how-to-deploy-a-nodejs-application).
+
+Local development works without PostgreSQL. With `DATABASE_URL` unset, it reads and writes `.clocktower/<room-id>.json` under the server’s working directory. `CLOCKTOWER_DATA_DIR` overrides the directory. Existing file-backed rooms remain available on that server, and PostgreSQL starts with its own rooms. Run a single server for a file-backed directory.
+
+Run the UI tests with `CI=true npm test -- --watchAll=false --runInBand` and the room API tests with `npm run test:rooms`. Set `CLOCKTOWER_TEST_DATABASE_URL` to run the API suite against PostgreSQL. It creates and drops isolated test schemas.
