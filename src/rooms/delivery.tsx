@@ -1,5 +1,5 @@
 import { Children, cloneElement, isValidElement, ReactNode, useEffect } from 'react';
-import { CopyText } from '../components/CopyText';
+import { ChoicePhoneDelivery, CopyText, PhoneDelivery } from '../components/CopyText';
 import { Character, Trait } from '../entities/characters';
 import { Action, ChoiceReply } from './api';
 
@@ -18,7 +18,10 @@ export type DeliveryProps = {
   sendToPhone?: (name: string, message: string) => Promise<void>;
   progress?: PromptProgress;
   manualReply?: string;
+  manualChoice?: boolean;
   lockChoices?: boolean;
+  choicePhones?: ReadonlyMap<string, ChoicePhoneDelivery>;
+  choicePhone?: ChoicePhoneDelivery;
   choiceReplies?: ChoiceReply[];
   hasPhoneReply?: boolean;
 };
@@ -33,7 +36,7 @@ type DeliveryNode = {
   deliver?: 'prompt' | 'result';
   resultCount?: number;
   recipient?: string;
-  phone?: { recipient: string; send: () => Promise<void> };
+  phone?: PhoneDelivery;
   'data-action'?: string;
   'data-other-player'?: boolean;
   'aria-label'?: string;
@@ -153,14 +156,16 @@ export function promptDelivery(recipient: Character | Trait, delivery?: Delivery
   if (!delivery) return undefined;
   const hasPhoneReply = delivery.choiceReplies?.some(reply => reply.turn === delivery.turn && reply.role === recipient.role &&
     reply.name.trim().toLowerCase() === recipient.player?.trim().toLowerCase());
-  if (!delivery.progress || delivery.progress.legacy) return { ...delivery, hasPhoneReply };
   const id = promptKey(recipient);
+  const choicePhone = delivery.choicePhones?.get(id);
+  if (!delivery.progress || delivery.progress.legacy) return { ...delivery, hasPhoneReply, choicePhone };
   return {
     ...delivery,
     hasPhoneReply,
+    choicePhone,
+    manualChoice: id === delivery.manualReply,
     sendToPhone: delivery.progress.sent.includes(id) && !delivery.progress.skipped.includes(id) ? delivery.sendToPhone : undefined,
     lockChoices: id !== delivery.progress.current,
-    connectedNames: id === delivery.manualReply ? [] : delivery.connectedNames,
   };
 }
 
@@ -173,7 +178,7 @@ export function PhaseDelivery({ turn, onDelivery, steps }: DeliveryProps & { ste
 export function displayPlayerPrompt(contents: ReactNode, player: string | undefined, delivery?: DeliveryProps, holdResults = false): ReactNode {
   if (!player || !delivery) return contents;
   const approvedName = (name: string) => delivery.connectedNames?.find(approved => approved.trim().toLowerCase() === name.trim().toLowerCase());
-  const connected = !!approvedName(player);
+  const connected = !!approvedName(player) && !delivery.manualChoice;
   const sendToPhone = delivery.sendToPhone;
 
   const display = (nodes: ReactNode): ReactNode => Children.map(nodes, child => {
@@ -182,7 +187,10 @@ export function displayPlayerPrompt(contents: ReactNode, player: string | undefi
       const { text, deliver, recipient } = child.props;
       const target = approvedName(recipient || player);
       if (deliver === 'result' && !recipient && delivery.hasPhoneReply) return child;
-      if (!text || !deliver || !target || !sendToPhone || (deliver === 'result' && holdResults)) return child;
+      if (text && deliver === 'prompt' && !recipient && target && delivery.choicePhone) {
+        return cloneElement(child, { phone: { recipient: target, ...delivery.choicePhone } });
+      }
+      if (!text || !deliver || !target || !sendToPhone || delivery.manualChoice || (deliver === 'result' && holdResults)) return child;
       return cloneElement(child, { phone: { recipient: target, send: () => sendToPhone(target, normalize(text)) } });
     }
     if ((connected || delivery.lockChoices) && child.type === 'select' && child.props['data-action']) return cloneElement(child, { disabled: true });

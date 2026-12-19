@@ -1,5 +1,5 @@
-import { FormEvent, useState } from 'react';
-import { Credentials, phaseTitle, PlayerMessage, PlayerRoom, roomRequest } from './api';
+import { FormEvent, useEffect, useRef, useState } from 'react';
+import { Credentials, MessageResponse, phaseTitle, PlayerMessage, PlayerRoom, roomRequest } from './api';
 import { PlayerEntries, SavedEntry } from './deductions';
 import { PlayerDialog } from './PlayerDialog';
 import { OpeningInstruction, RoleDetails, roleName } from './RoleReference';
@@ -20,10 +20,10 @@ function messagePhase(message: PlayerMessage) {
   return message.phase && phaseTitle(message.phase);
 }
 
-function MessageText({ message }: { message: PlayerMessage }) {
+function MessageText({ message, interactive = true }: { message: PlayerMessage; interactive?: boolean }) {
   return <>{message.kind === 'role' && <div className="assigned-role-message"><strong>{roleName(message.role)}</strong><RoleDetails role={message.role} /></div>}
     {message.kind === 'trait' && message.traits.map(trait => <div className="assigned-role-message" key={trait}><strong>{trait}</strong><RoleDetails role={trait} /></div>)}
-    {message.messages.map((text, index) => message.phase === 'opening' ? <OpeningInstruction text={text} key={index} /> :
+    {message.messages.map((text, index) => message.phase === 'opening' && interactive ? <OpeningInstruction text={text} key={index} /> :
       <p className="private-message" key={index}>{text}</p>)}
   </>;
 }
@@ -43,14 +43,20 @@ export function savedResponse(message: PlayerMessage): SavedEntry | undefined {
   };
 }
 
-export function MessagePrompt({ message, room, auth, opening, onResponse, snooze, showing, entries }: {
+export function MessagePrompt({ message, room, auth, opening, onResponse, snooze, showing, entries, continuing, result }: {
   message: PlayerMessage; room: PlayerRoom; auth: Credentials; opening: string[]; onResponse: (id: string) => void;
-  snooze: () => void; showing: boolean; entries: PlayerEntries;
+  snooze: () => void; showing: boolean; entries: PlayerEntries; continuing: boolean; result?: PlayerMessage;
 }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [submitted, setSubmitted] = useState<Extract<MessageResponse, { kind: 'answered' }>>();
+  const followUp = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (continuing && showing) followUp.current?.focus();
+  }, [continuing, result, showing]);
   const choice = message.kind === 'choice';
   const actions = choice ? message.actions : [];
+  const lockedValues = message.response?.kind === 'answered' ? message.response.values : submitted?.values;
   const draftKey = (action: string) => `choice:${message.turn}:${action}`;
   const values = Object.fromEntries(actions.map(action => [action.id, entries.draftFor(draftKey(action.id))]));
   const complete = actions.every(action => action.options.some(option => option.value === values[action.id])) &&
@@ -59,46 +65,57 @@ export function MessagePrompt({ message, room, auth, opening, onResponse, snooze
   const referenceRole = groupRole && roleDescription(groupRole) ? groupRole : room.role;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!complete || sending) return;
+    const answering = choice && !continuing;
+    const target = continuing ? result : message;
+    if (!target || (answering && !complete) || sending) return;
     setSending(true);
     setError('');
     try {
-      const path = choice ? 'choices' : 'acknowledge';
+      const path = answering ? 'choices' : 'acknowledge';
       const selected = Object.fromEntries(actions.map(action => [action.id, values[action.id]]));
-      await roomRequest(`/${auth.id}/${path}`, auth.token, choice ? { id: message.id, turn: message.turn, values: selected } : { id: message.id });
+      await roomRequest(`/${auth.id}/${path}`, auth.token, answering ? { id: target.id, turn: target.turn, values: selected } : { id: target.id });
       const at = new Date().toISOString();
-      const entry = savedResponse({ ...message, response: choice ? { kind: 'answered', at, values: actions.map(action => ({
-        label: action.label, value: action.options.find(option => option.value === values[action.id])?.label ?? values[action.id],
-      })) } : { kind: 'acknowledged', at } });
-      if (entry) entries.remember([entry], actions.map(action => draftKey(action.id)));
-      onResponse(message.id);
+      const response: MessageResponse = answering ? { kind: 'answered', at, values: actions.map(action => ({
+        label: action.label, value: action.options.find(option => option.value === selected[action.id])?.label ?? selected[action.id],
+      })) } : { kind: 'acknowledged', at };
+      if (response.kind === 'answered') setSubmitted(response);
+      const entry = savedResponse({ ...target, response });
+      if (entry) entries.remember([entry], answering ? actions.map(action => draftKey(action.id)) : []);
+      onResponse(target.id);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Unable to send your response. Try again.');
     } finally {
       setSending(false);
     }
   };
-  return <PlayerDialog title={messageTitle(message)} alert snooze={snooze} showing={showing}>
+  return <PlayerDialog title={messageTitle(message)} alert={!continuing || !!result} snooze={continuing || sending ? undefined : snooze} showing={showing}>
     <form className="message-prompt" onSubmit={submit}>
-      <MessageText message={message} />
-      {choice && referenceRole && <details className="choice-reference">
+      <MessageText message={message} interactive={!continuing} />
+      {choice && !continuing && referenceRole && <details className="choice-reference">
         <summary>{roleName(referenceRole)} ability</summary>
-        <RoleDetails role={referenceRole} opening={referenceRole === room.role ? opening : undefined} />
+        <RoleDetails role={referenceRole} opening={referenceRole === room.role ? opening.filter(text => !message.messages.includes(text)) : undefined} />
       </details>}
-      {choice && <>
-        <div className="player-choices">{actions.map(action => <label key={action.id}>{action.label}
-          <select value={values[action.id] || ''} disabled={sending}
+      {choice && <div className="player-choices">{actions.map((action, index) => {
+        const value = continuing ? lockedValues?.[index]?.value ?? '' : values[action.id] || '';
+        return <label key={action.id}>{action.label}
+          <select value={value} disabled={sending || continuing}
             onChange={event => entries.saveDraft(draftKey(action.id), action.label, event.target.value)}>
-            <option value="">Select an option</option>
-            {action.options.map(option => <option key={option.value} value={option.value}
-              disabled={actions.some(other => other.id !== action.id && values[other.id] === option.value)}>{option.label}</option>)}
+            {continuing ? <option value={value}>{value}</option> : <>
+              <option value="">Select an option</option>
+              {action.options.map(option => <option key={option.value} value={option.value}
+                disabled={actions.some(other => other.id !== action.id && values[other.id] === option.value)}>{option.label}</option>)}
+            </>}
           </select>
-        </label>)}</div>
-      </>}
+        </label>;
+      })}</div>}
+      {continuing && <div className="choice-follow-up" ref={followUp} tabIndex={-1} aria-live="polite">
+        {result ? <><h3>{messageTitle(result)}</h3><MessageText message={result} interactive={false} /></> :
+          <p className="waiting-for-result"><span aria-hidden="true" />Waiting for the GM’s response</p>}
+      </div>}
       {error && <p className="room-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button className="button button-accent" disabled={!complete || sending}>
-        {sending ? 'Sending…' : choice ? 'Send choice' : 'Acknowledge'}
-      </button></div>
+      {(!continuing || result) && <div className="dialog-actions"><button className="button button-accent" disabled={(!continuing && choice && !complete) || sending}>
+        {sending ? 'Sending…' : choice && !continuing ? 'Send choice' : 'Acknowledge'}
+      </button></div>}
     </form>
   </PlayerDialog>;
 }

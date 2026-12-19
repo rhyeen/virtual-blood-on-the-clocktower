@@ -81,7 +81,7 @@ function town(room) {
   for (const seat of room.seats) {
     if (seat.approved && !rows.has(nameKey(seat.name))) rows.set(nameKey(seat.name), { name: seat.name, killed: false, finalVoteUsed: false });
   }
-  return { phase: room.phase, turn: room.turn, gameMaster: gameMaster(room), players: [...rows.values()] };
+  return { phase: room.phase, turn: room.turn, gameMaster: gameMaster(room), players: [...rows.values()], ...(room.endedBy && { ended: true }) };
 }
 
 function privateEntry(room, seat) {
@@ -115,10 +115,13 @@ function syncPlayerInbox(room, seat, previousRole, time) {
 
 function playerView(room, seat) {
   const entry = privateEntry(room, seat);
+  const results = new Set(seat.inbox.filter(message => message.kind === 'result').map(message => message.replyTo));
   return {
     ...town(room), name: seat.name, approved: seat.approved, role: entry?.role || null,
     knownTraits: knownTraits(room, seat),
     inbox: seat.approved ? seat.inbox : [],
+    pendingResultChoices: seat.approved && !room.endedBy ? answeredChoices(room, seat).filter(message =>
+      message.actions.some(action => action.expectsResult) && !results.has(message.id)).map(message => message.id) : [],
     selfId: seat.id,
     contacts: seat.approved ? [gameMaster(room), ...room.seats.filter(other => other.approved && other.id !== seat.id).map(contact)] : [],
     directMessages: seat.approved ? (room.directMessages || []).filter(message => message.from.id === seat.id || message.to.id === seat.id) : [],
@@ -225,9 +228,16 @@ function createRooms(store) {
 function updateRoom(room, save, action, identity, body) {
   if (action === 'signin') {
     const gmToken = token();
-    save({ ...room, gmTokens: [...room.gmTokens.slice(-7), digest(gmToken)] });
+    save({ ...room, endedBy: undefined, gmTokens: [...room.gmTokens.slice(-7), digest(gmToken)] });
     return [200, { id: room.id, token: gmToken }];
   }
+  if (action === 'end') {
+    if (identity && room.endedBy === identity) return [200, { recorded: true }];
+    requireValue(room.gmTokens.includes(identity), 401, 'Sign in as GM to continue.');
+    save({ ...room, endedBy: identity, gmTokens: [] });
+    return [200, { recorded: true }];
+  }
+  requireValue(!room.endedBy, 409, 'This game has ended.');
   if (action === 'join') {
     const name = cleanName(body.name);
     requireValue(room.seats.length < 100, 409, 'This game room is full.');

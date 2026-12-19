@@ -1,7 +1,7 @@
 export type Phase = 'lobby' | 'opening' | 'night' | 'day';
 export type PublicPlayer = { name: string; killed: boolean; finalVoteUsed: boolean };
 export type GamePhase = { phase: Phase; turn: number };
-export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact };
+export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact; ended?: boolean };
 export type Seat = { id: string; name: string; approved: boolean };
 export type Contact = { id: string; name: string };
 export const storyteller: Contact = { id: 'storyteller', name: 'Storyteller' };
@@ -25,6 +25,7 @@ export type PlayerMessage = {
   { kind: 'choice'; actions: Action[] } | { kind: 'result'; role: string; replyTo: string });
 export type PlayerRoom = Town & {
   name: string; approved: boolean; role: string | null; inbox: PlayerMessage[];
+  pendingResultChoices?: string[];
   knownTraits: string[];
   selfId: string; contacts: Contact[]; directMessages: DirectMessage[];
 };

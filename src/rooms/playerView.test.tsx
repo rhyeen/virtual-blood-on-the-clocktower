@@ -126,34 +126,65 @@ test('the Zoom reminder is dismissible and returns once per night for approved p
   expect(request).not.toHaveBeenCalled();
 });
 
-test('a result-bearing choice waits for the GM and the linked reply arrives in the game inbox', async () => {
+test.each([
+  ['opening', 'Gossipmonger', 'Both players are good.'],
+  ['night', 'Bedmaker', '1 player used their ability tonight.'],
+] as const)('%s keeps a %s choice and its result in the same locked dialog', async (phase, role, resultText) => {
   const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ recorded: true });
   const choice: api.PlayerMessage = {
-    id: 'bedmaker-choice', kind: 'choice', phase: 'night', turn: 3, sentAt: date, messages: [],
-    actions: [{ id: 'bedmaker-0', group: 'Bedmaker', label: 'First player', expectsResult: true, options: [{ label: contact.name, value: contact.name }] }],
+    id: 'choice', kind: 'choice', phase, turn: 3, sentAt: date, messages: ['Choose a player.'],
+    actions: [{ id: 'target', group: role, label: 'First player', expectsResult: true, options: [{ label: contact.name, value: 'target-id' }] }],
   };
-  const night: PlayerRoom = { ...room, phase: 'night', turn: 3, role: 'Bedmaker', inbox: [...room.inbox, choice] };
+  const live: PlayerRoom = { ...room, phase, turn: 3, role, inbox: [...room.inbox, choice], pendingResultChoices: [] };
   const waiting = 'Waiting for the GM’s response';
-  const { update } = view(night);
-  fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+  const { update } = view(live);
+  if (phase === 'night') fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+  const dialog = screen.getByRole('dialog', { name: 'Your choice is needed' });
+  const prompt = within(dialog);
+  const selection = prompt.getByRole('combobox', { name: 'First player' });
   expect(screen.queryByText(waiting)).not.toBeInTheDocument();
-  fireEvent.change(screen.getByRole('combobox', { name: 'First player' }), { target: { value: contact.name } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send choice' }));
-  expect(await screen.findByText(waiting)).toBeVisible();
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Roles' }));
-  expect(screen.getByText(waiting)).toBeVisible();
+  fireEvent.change(selection, { target: { value: 'target-id' } });
+  fireEvent.click(prompt.getByRole('button', { name: 'Send choice' }));
+  expect(await prompt.findByText(waiting)).toBeVisible();
+  expect(screen.getByRole('dialog')).toBe(dialog);
+  expect(selection).toBeDisabled();
+  expect(selection).toHaveDisplayValue(contact.name);
+  expect(prompt.queryByRole('button')).not.toBeInTheDocument();
+  expect(fireEvent(dialog, new Event('cancel', { cancelable: true }))).toBe(false);
+  expect(dialog).toHaveAttribute('open');
   const submitted: api.PlayerMessage = { ...choice, response: { kind: 'answered', at: date, values: [{ label: 'First player', value: contact.name }] } };
-  update({ ...night, inbox: [...room.inbox, submitted, {
-    id: 'bedmaker-result', kind: 'result', role: 'Bedmaker', replyTo: choice.id, phase: 'night', turn: 3, sentAt: date,
-    messages: ['1 player used their ability tonight.'],
+  update({ ...live, pendingResultChoices: [choice.id], inbox: [...room.inbox, submitted] });
+  expect(prompt.getByText(waiting)).toBeVisible();
+  update({ ...live, inbox: [...room.inbox, submitted, {
+    id: 'result', kind: 'result', role, replyTo: choice.id, phase, turn: 3, sentAt: date, messages: [resultText],
   }] });
   expect(screen.queryByText(waiting)).not.toBeInTheDocument();
-  const result = within(screen.getByRole('dialog', { name: 'Bedmaker result' }));
-  expect(result.getByText('1 player used their ability tonight.')).toBeVisible();
-  fireEvent.click(result.getByRole('button', { name: 'Acknowledge' }));
+  expect(screen.getByRole('dialog')).toBe(dialog);
+  expect(prompt.getByRole('heading', { name: `${role} result` })).toBeVisible();
+  expect(prompt.getByText(resultText)).toBeVisible();
+  expect(selection).toBeDisabled();
+  fireEvent.click(prompt.getByRole('button', { name: 'Acknowledge' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  expect(request).toHaveBeenCalledWith(`/${id}/acknowledge`, 'phone-token', { id: 'bedmaker-result' });
+  expect(request).toHaveBeenCalledWith(`/${id}/choices`, 'phone-token', { id: choice.id, turn: 3, values: { target: 'target-id' } });
+  expect(request).toHaveBeenCalledWith(`/${id}/acknowledge`, 'phone-token', { id: 'result' });
+});
+
+test('rejoining keeps the pending choice locked until the answer is invalidated or the game ends', () => {
+  const choice: api.PlayerMessage = {
+    id: 'choice', kind: 'choice', phase: 'opening', turn: 3, sentAt: date, messages: [],
+    actions: [{ id: 'target', group: 'Gossipmonger', label: 'First player', expectsResult: true, options: [{ label: contact.name, value: contact.name }] }],
+    response: { kind: 'answered', at: date, values: [{ label: 'First player', value: contact.name }] },
+  };
+  const live: PlayerRoom = { ...room, phase: 'opening', turn: 3, inbox: [choice], pendingResultChoices: [choice.id] };
+  const { update } = view(live);
+  expect(screen.getByRole('combobox', { name: 'First player' })).toHaveDisplayValue(contact.name);
+  update({ ...live, pendingResultChoices: [] });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  update(live);
+  expect(screen.getByRole('dialog')).toBeVisible();
+  update({ ...live, ended: true });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.getByText('This game has ended.')).toBeVisible();
 });
 
 test('the named Game Master and you come first, and delivered Villain bluffs remain readable in Town', async () => {

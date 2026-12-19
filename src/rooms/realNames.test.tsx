@@ -4,6 +4,7 @@ import { Game } from '../components/Game';
 import { PlayerScreen, TraitPanel } from '../components/PlayerScreen';
 import { Character, Trait } from '../entities/characters';
 import { Answer, GmRoom, Seat, storyteller } from './api';
+import * as api from './api';
 import { RoomApp } from './RoomApp';
 import * as roomSync from './useRoom';
 
@@ -183,10 +184,12 @@ test('Night holds later prompts until the current phone reply and GM choice are 
     fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
     const next = screen.getByRole('button', { name: 'Send next prompt' });
     expect(screen.getByText('Next: Pat Kim · Poisoner')).toBeVisible();
-    fireEvent.click(next);
+    expect(screen.queryByRole('button', { name: 'Send to phone for Avery Lee' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Pat Kim' }));
     const actionIds = () => sync.mock.calls.at(-1)?.[2]?.delivery.flatMap(entry => entry.actions.map(action => action.id));
     expect(actionIds()).toEqual(['poisoner']);
     expect(next).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Send to phone for Avery Lee' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Finish night' })).toBeDisabled();
 
     const poisonerReply = { turn: 1, name: 'Pat Kim', action: 'poisoner', value: 'Casey Ly' };
@@ -212,6 +215,43 @@ test('Night holds later prompts until the current phone reply and GM choice are 
       ],
     });
   } finally {
+    sync.mockRestore();
+  }
+});
+
+test.each([
+  ['Start', 'Begin opening', 'opening', 'Gossipmonger', 'gossipmonger', '2 players'],
+  ['Night', 'Begin night', 'night', 'Bedmaker', 'bedmaker', '2 players'],
+] as const)('%s sends instructions and choices together from the %s action', (screenName, begin, phase, role, action, instruction) => {
+  const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
+  const request = jest.spyOn(api, 'roomRequest');
+  const room: GmRoom = {
+    phase: 'lobby', turn: 0, revision: 0, snapshot: null, answers: [], networkAddresses: [], directMessages: [], players: [], gameMaster: storyteller,
+    seats: ['Jordan Reyes', 'Avery Lee', 'Casey Ly'].map((name, index) => ({ id: String(index), name, approved: true })),
+  };
+  try {
+    render(<Game online={{ credentials: { id: 'action-send-room', token: 'gm' }, initial: room, room }} />);
+    for (const [assignedRole, player] of [[role, 'Jordan Reyes'], ['Oracle', 'Avery Lee'], ['Townguard', 'Casey Ly']]) {
+      fireEvent.change(screen.getByRole('combobox', { name: `${assignedRole} player` }), { target: { value: player } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: screenName, exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: begin }));
+    const published = () => sync.mock.calls.at(-1)?.[2];
+    expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')).toMatchObject({ messages: [], actions: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Jordan Reyes' }));
+    const delivery = published()?.delivery.find(entry => entry.name === 'Jordan Reyes');
+    expect(published()?.phase).toBe(phase);
+    expect(delivery?.messages).toEqual([expect.stringContaining(instruction)]);
+    expect(delivery?.actions.map(item => item.id)).toEqual([`${action}-0`, `${action}-1`]);
+    expect(delivery?.actions.every(item => item.expectsResult)).toBe(true);
+    expect(screen.getByRole('button', { name: 'Sent to phone for Jordan Reyes' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Record reply here' }));
+    expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')?.actions).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Send to phone for Jordan Reyes' }));
+    expect(published()?.delivery.find(entry => entry.name === 'Jordan Reyes')?.actions).toEqual(delivery?.actions);
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    request.mockRestore();
     sync.mockRestore();
   }
 });

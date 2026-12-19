@@ -11,6 +11,7 @@ import { localGameKey, parseGameSave } from '../utils/gameSave';
 import { shuffleNumberRange } from '../utils/shuffle';
 import { AtNightScreen } from './AtNightScreen';
 import { BluffRoles, MAX_BLUFF_ROLES } from './BluffRoles';
+import { ChoicePhoneDelivery } from './CopyText';
 import { PlayerScreen, TraitPanel } from './PlayerScreen';
 import { playerNameKey } from './PlayerAssignment';
 import { RosterPlayer } from './PlayerReference';
@@ -346,7 +347,6 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const results = choiceReplies.map(reply => ({
     reply, draft: steps.find(step => step.role === reply.role && playerNameKey(step.player) === playerNameKey(reply.name))?.result,
   }));
-  const deliveryProps = { turn: live.turn, onDelivery: receiveDelivery, connectedNames, sendToPhone: sendPrompt, progress, manualReply, choiceReplies };
   const currentStep = steps.find(step => step.id === progress.current && !progress.skipped.includes(step.id));
   const nextStep = progress.legacy ? undefined : steps.find(step => !progress.sent.includes(step.id) && !progress.skipped.includes(step.id));
   const phoneConnected = currentStep && connectedNames?.some(name => playerNameKey(name) === playerNameKey(currentStep.player));
@@ -368,6 +368,23 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     setPromptProgress({ ...progress, current: nextStep.id, sent: [...progress.sent, nextStep.id] });
     setManualReply(undefined);
   };
+  const choicePhones = new Map<string, ChoicePhoneDelivery>();
+  for (const step of steps) {
+    if (!step.entries.some(entry => entry.actions.length) || progress.skipped.includes(step.id)) continue;
+    const released = progress.legacy || progress.sent.includes(step.id);
+    const isNext = step === nextStep && !waitingFor;
+    if (!released && !isNext) continue;
+    const manual = step === currentStep && manualReply === step.id;
+    const status = step.blocked || synced.error ? 'unavailable'
+      : isNext || manual ? synced.settled && step.needsReply ? 'ready' : 'unavailable'
+      : synced.settled || (!progress.legacy && step !== currentStep) ? 'sent' : 'syncing';
+    choicePhones.set(step.id, { status, sendChoice: () => {
+      if (status !== 'ready') return;
+      if (isNext) sendNext();
+      else setManualReply(undefined);
+    } });
+  }
+  const deliveryProps = { turn: live.turn, onDelivery: receiveDelivery, connectedNames, sendToPhone: sendPrompt, progress, manualReply, choiceReplies, choicePhones };
   const skipStep = (step: PromptStep) => {
     if (!step.blocked || !synced.settled) return;
     setPromptProgress({ ...progress, current: progress.current === step.id ? undefined : progress.current, skipped: [...progress.skipped, step.id] });
@@ -541,10 +558,10 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
         </div>
       </main>
       {online && roomSettings && <GmRoomSettings auth={online.credentials} room={online.room} phase={live.phase}
-        error={synced.error || online.connectionError} connected={synced.connected} close={() => setRoomSettings(false)} />}
+        error={synced.error || online.connectionError} connected={synced.connected} settled={synced.settled} close={() => setRoomSettings(false)} />}
       {online && messagePanel && <StorytellerMessages auth={online.credentials} gameMaster={online.room.gameMaster} seats={online.room.seats}
         messages={online.room.directMessages || []} initialRecipient={messagePanel.recipient} close={() => setMessagePanel(undefined)} />}
-      {online && <StorytellerMessageAlert auth={online.credentials} room={online.room} paused={!!messagePanel}
+      {online && <StorytellerMessageAlert auth={online.credentials} room={online.room} paused={!!messagePanel || roomSettings}
         reply={recipient => setMessagePanel({ recipient })} />}
     </div>
   );

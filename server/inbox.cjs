@@ -44,7 +44,10 @@ function syncInbox(room, seat, entry, previousRole, time) {
     if (answered && inbox.some(message => message.kind === 'choice' && message.turn === room.turn &&
       message.response?.kind === 'answered' && sameActions(message.actions, actions))) continue;
     const response = answered ? { response: { kind: 'answered', at: null, values: answerLabels(actions, answers) } } : {};
-    addMessage(room, inbox, { kind: 'choice', messages: messages.splice(0), actions, ...response }, time);
+    const previous = inbox.findLast(message => message.kind === 'choice' && message.turn === room.turn &&
+      message.actions[0].group === actions[0].group);
+    const instructions = previous ? entry.messages.filter(text => previous.messages.includes(text)) : [];
+    addMessage(room, inbox, { kind: 'choice', messages: [...new Set([...instructions, ...messages.splice(0)])], actions, ...response }, time);
   }
   if (messages.length) addMessage(room, inbox, { kind: 'info', messages }, time);
   return { ...seat, inbox };
@@ -56,8 +59,12 @@ function answerLabels(actions, answers) {
 
 function answeredChoices(room, seat) {
   const actions = new Set(room.answers.filter(answer => answer.seatId === seat.id && answer.turn === room.turn).map(answer => answer.action));
-  return seat.inbox.filter(message => message.kind === 'choice' && message.turn === room.turn &&
-    message.response?.kind === 'answered' && message.actions.every(action => actions.has(action.id)));
+  const latest = new Map();
+  for (const message of seat.inbox) {
+    if (message.kind === 'choice' && message.turn === room.turn) latest.set(message.actions[0].group, message);
+  }
+  return [...latest.values()].filter(message => message.response?.kind === 'answered' &&
+    message.actions.every(action => actions.has(action.id)));
 }
 
 function importInbox(room, seat, entry) {

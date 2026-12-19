@@ -36,7 +36,7 @@ function TownRoster({ room, players, guesses, bluffs, openPlayer, openRole, open
     <div className="panel-heading"><h2 id="town-title">Town roster</h2></div>
     {players.length ? <ul className="public-players">
       <li className="storyteller-row"><div className="town-role-line">
-        <button className="player-name-button" type="button" disabled={!room?.approved} onClick={openStoryteller}>{gameMaster.name}</button>
+        <button className="player-name-button" type="button" disabled={!room?.approved || room.ended} onClick={openStoryteller}>{gameMaster.name}</button>
         <span className="town-role-slot"><span className="town-role-dot" aria-hidden="true">·</span>
           <button className="town-role-link" type="button" onClick={openGameMaster}>Game Master</button>
         </span>
@@ -125,16 +125,22 @@ function PlayerView({ id, token }: { id: string; token: string }) {
     playerKey(person.name) === playerKey(sheet.name));
   const inbox = data?.inbox || [];
   const bluffs = isVillainRole(data?.role) ? openingBluffRoles(inbox) : [];
-  const pending = inbox.filter(message => !message.response && !responded.includes(message.id));
-  const deliveredResults = new Set(inbox.flatMap(message => message.kind === 'result' ? [message.replyTo] : []));
-  const waitingForResult = inbox.some(message => message.kind === 'choice' && message.turn === data?.turn &&
-    message.actions.some(action => action.expectsResult) && (message.response?.kind === 'answered' || responded.includes(message.id)) &&
-    !deliveredResults.has(message.id));
-  const active = pending[0];
-  const gameSnoozed = gameReminder.reminder && gameReminder.reminder.item === active?.id;
-  const nightTurn = data?.approved && data.phase === 'night' ? data.turn : undefined;
+  const unread = (message: PlayerRoom['inbox'][number]) => !message.response && !responded.includes(message.id);
+  const pending = data?.ended ? [] : inbox.filter(unread);
+  const results = new Map(inbox.flatMap(message => message.kind === 'result' ? [[message.replyTo, message] as const] : []));
+  const continuedChoice = inbox.find(message => {
+    if (data?.ended || message.kind !== 'choice') return false;
+    const result = results.get(message.id);
+    if (result) return unread(result);
+    if (message.turn !== data?.turn || !message.actions.some(action => action.expectsResult)) return false;
+    return message.response?.kind === 'answered' ? data.pendingResultChoices?.includes(message.id) ?? true
+      : !message.response && responded.includes(message.id);
+  });
+  const active = continuedChoice ?? pending[0];
+  const gameSnoozed = !continuedChoice && gameReminder.reminder && gameReminder.reminder.item === active?.id;
+  const nightTurn = data?.approved && !data.ended && data.phase === 'night' ? data.turn : undefined;
   const reminderKey = `clocktower:${id}:${data?.selfId}:zoom-night`;
-  let nightReminderShowing = nightTurn !== undefined && dismissedNight !== nightTurn;
+  let nightReminderShowing = !continuedChoice && nightTurn !== undefined && dismissedNight !== nightTurn;
   if (nightReminderShowing) {
     try { nightReminderShowing = localStorage.getItem(reminderKey) !== String(nightTurn); } catch { /* Keep the in-memory reminder. */ }
   }
@@ -146,16 +152,16 @@ function PlayerView({ id, token }: { id: string; token: string }) {
   const gameShowing = !!active && !gameSnoozed && !nightReminderShowing;
   const opening = openingInstructions(inbox);
   const attentionCount = pending.length + (data?.directMessages?.filter(message => needsAttention(message, data.selfId)).length || 0);
-  const needsReply = (sender?: string) => data?.directMessages?.some(message => message.from.id === sender && message.to.id === data.selfId &&
+  const needsReply = (sender?: string) => !data?.ended && data?.directMessages?.some(message => message.from.id === sender && message.to.id === data.selfId &&
     message.mode !== 'optional' && !message.response);
   const chatSnoozed = chatReminder.reminder && needsReply(chatReminder.reminder.item.id);
-  const chatShowing = !!(data?.approved && contact && !nightReminderShowing && !gameShowing && !(chatSnoozed && chatReminder.reminder?.item.id === contact.id));
+  const chatShowing = !!(data?.approved && !data.ended && contact && !nightReminderShowing && !gameShowing && !(chatSnoozed && chatReminder.reminder?.item.id === contact.id));
   const openContact = (player: Contact) => {
     if (chatReminder.reminder?.item.id === player.id) chatReminder.restore();
     else setContact(player);
   };
 
-  return <RoomFrame phase={data?.phase}>
+  return <RoomFrame phase={data?.ended ? undefined : data?.phase}>
     <nav className="room-tabs" aria-label="Player screens">
       <button type="button" aria-pressed={tab === 'town'} onClick={() => setTab('town')}>Town</button>
       <button type="button" aria-pressed={tab === 'roles'} onClick={() => setTab('roles')}>Roles</button>
@@ -163,7 +169,7 @@ function PlayerView({ id, token }: { id: string; token: string }) {
         {attentionCount > 0 && <span className="message-count" aria-label={`${attentionCount} messages need attention`}>{attentionCount}</span>}
       </button>
     </nav>
-    {waitingForResult && <p className="waiting-for-result" role="status"><span aria-hidden="true" /> Waiting for the GM’s response</p>}
+    {data?.ended && <p className="room-hint" role="status">This game has ended.</p>}
     {error && <p className="room-error" role="alert">{error.message}</p>}
     {error instanceof RoomError && error.status === 401 && <button type="button" className="button" onClick={() => {
       localStorage.removeItem(tokenKey(id, false));
@@ -178,12 +184,13 @@ function PlayerView({ id, token }: { id: string; token: string }) {
       openCategory={(name, summary) => setSheet({ kind: 'info', name, summary })}
       guesses={guesses} known={known} players={playerNames} hideExcluded={deductions.hideExcluded} setHideExcluded={deductions.setHideExcluded} />}
     {tab === 'history' && <div className="player-history">
-      {data?.approved && <ConversationList room={data} open={openContact} />}
+      {data?.approved && !data.ended && <ConversationList room={data} open={openContact} />}
       <MessageHistory room={data} />
       <SavedPlayerEntries drafts={deductions.drafts} sent={deductions.sent.filter(entry => !liveEntries.some(live => live.id === entry.id))} />
     </div>}
     {data && active && <MessagePrompt key={active.id} message={active} room={data} auth={{ id, token }} opening={opening} showing={gameShowing} entries={deductions}
-      snooze={() => gameReminder.snooze(active.id)} onResponse={messageId => setResponded(current => [...current, messageId])} />}
+      continuing={!!continuedChoice} result={results.get(active.id)} snooze={() => gameReminder.snooze(active.id)}
+      onResponse={messageId => setResponded(current => [...current, messageId])} />}
     {data?.approved && contact && <Conversation key={contact.id} room={data} auth={{ id, token }} contact={contact} showing={chatShowing} entries={deductions}
       close={() => setContact(undefined)} snooze={needsReply(contact.id) ? () => chatReminder.snooze(contact) : undefined} />}
     {sheet && <PlayerDialog key={sheet.kind} title={sheet.kind === 'unknown-role' ? 'Unknown' : sheet.kind === 'role' ? roleName(sheet.name) : ownSheet ? `${sheet.name} (You)` : sheet.name}
@@ -201,7 +208,7 @@ function PlayerView({ id, token }: { id: string; token: string }) {
       {sheet.kind === 'player' && <>
         {deductions.ready && <PlayerGuessControls player={sheet.name} own={ownSheet} knownTraits={ownSheet ? knownTraits : []} confirmed={known}
           guesses={guesses} change={changeGuess} openTrait={name => setSheet({ kind: 'role', name, edit: false, returnToPlayer: sheet.name })} />}
-        {sheetContact && <div className="dialog-actions"><button className="button" type="button" onClick={() => {
+        {sheetContact && !data?.ended && <div className="dialog-actions"><button className="button" type="button" onClick={() => {
           setSheet(undefined);
           openContact(sheetContact);
         }}>Message {sheetContact.name}</button></div>}
@@ -230,7 +237,7 @@ function GmView({ id, token }: { id: string; token: string }) {
   const { data, error } = useRoom<GmRoom>(`/${id}/gm`, token);
   const [initial, setInitial] = useState<GmRoom>();
   if (data && !initial) setInitial(data);
-  if (data && initial) return <Game online={{ credentials: { id, token }, initial, room: data, connectionError: error?.message }} />;
+  if (data && initial && !(error instanceof RoomError && error.status === 401)) return <Game online={{ credentials: { id, token }, initial, room: data, connectionError: error?.message }} />;
   return <RoomFrame><p className="empty-state">{error?.message || 'Loading the storyteller console…'}</p>
     {error && <button className="button" type="button" onClick={() => { localStorage.removeItem(tokenKey(id, true)); window.location.reload(); }}>Sign in again</button>}
   </RoomFrame>;

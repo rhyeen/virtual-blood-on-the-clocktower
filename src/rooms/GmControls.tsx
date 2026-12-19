@@ -33,11 +33,16 @@ export function CreateRoom({ snapshot, roster, delivery, close }: Pick<Publicati
   </section>;
 }
 
-export function GmRoomSettings({ auth, room, phase, error, connected, close }: {
-  auth: Credentials; room: GmRoom; phase: Phase; error?: string; connected: boolean; close: () => void;
+export function GmRoomSettings({ auth, room, phase, error, connected, settled, close }: {
+  auth: Credentials; room: GmRoom; phase: Phase; error?: string; connected: boolean; settled: boolean; close: () => void;
 }) {
   const [status, setStatus] = useState<{ text: string; error?: boolean }>();
   const [busy, setBusy] = useState(false);
+  const [startingNew, setStartingNew] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [newRoom, setNewRoom] = useState<Credentials>();
+  const [newGameError, setNewGameError] = useState('');
+  const [creatingGame, setCreatingGame] = useState(false);
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   const lanAddress = loopback ? room.networkAddresses?.[0] : undefined;
   const origin = lanAddress ? `${window.location.protocol}//${lanAddress}${window.location.port ? `:${window.location.port}` : ''}` : window.location.origin;
@@ -63,7 +68,35 @@ export function GmRoomSettings({ auth, room, phase, error, connected, close }: {
       setStatus({ text: 'Select the player link to copy it.' });
     }
   };
-  return <PlayerDialog title="Game room" close={close}>
+  const startNewGame = async (event: FormEvent) => {
+    event.preventDefault();
+    if (creatingGame || !settled || (!newRoom && newPassword.trim().length < 4)) return;
+    setCreatingGame(true);
+    setNewGameError('');
+    try {
+      const next = newRoom ?? await roomRequest<Credentials>('', undefined, { password: newPassword, gameMasterName: gmName });
+      setNewRoom(next);
+      localStorage.setItem(tokenKey(next.id, true), next.token);
+      await roomRequest(`/${auth.id}/end`, auth.token, {});
+      localStorage.removeItem(tokenKey(auth.id, true));
+      window.location.replace(`${roomPath(next.id)}?gm=1`);
+    } catch (failure) {
+      setNewGameError(failure instanceof Error ? failure.message : 'Unable to start a new game. Try again.');
+      setCreatingGame(false);
+    }
+  };
+  if (startingNew) return <PlayerDialog key="new-game" title="Start a new game" close={creatingGame ? undefined : () => setStartingNew(false)} closeLabel="Cancel">
+    <form className="room-manager room-settings" onSubmit={startNewGame}>
+      <p>Are you sure you want to start a new game? You won’t be able to return to this game unless you use its direct link and enter the password.</p>
+      {!newRoom && <label>New game password<input type="password" autoComplete="new-password" minLength={4} maxLength={128} required
+        value={newPassword} onChange={event => setNewPassword(event.target.value)} disabled={creatingGame} /></label>}
+      {newGameError && <p className="room-error" role="alert">{newGameError}</p>}
+      <div className="dialog-actions"><button className="button button-danger" disabled={creatingGame || !settled || (!newRoom && newPassword.trim().length < 4)}>
+        {creatingGame ? 'Starting…' : 'Start new game'}
+      </button></div>
+    </form>
+  </PlayerDialog>;
+  return <PlayerDialog key="settings" title="Game room" close={close}>
     <div className="room-manager room-settings">
       <p className="room-hint">{phaseTitle(phase)} · {connected ? 'Synced' : 'Connecting'}</p>
       {error && <p className="room-error" role="alert">{error}</p>}
@@ -79,6 +112,8 @@ export function GmRoomSettings({ auth, room, phase, error, connected, close }: {
       <div className="session-buttons"><button type="button" className="button" onClick={copy}>Copy link</button><a className="button" href={link} target="_blank" rel="noreferrer">Player view</a></div>
       {loopback && <p className="room-hint">Phones on the same Wi-Fi can use your computer’s network address. Remote players need a hosted game URL.</p>}
       {status && <p className="save-feedback" role={status.error ? 'alert' : 'status'}>{status.text}</p>}
+      <div className="room-settings-new-game"><button type="button" className="button button-danger" disabled={!settled || busy || !!error}
+        onClick={() => setStartingNew(true)}>Start a new game</button></div>
     </div>
   </PlayerDialog>;
 }

@@ -1,12 +1,15 @@
 import { FunctionComponent, ReactElement, useState } from 'react';
 
+export type ChoicePhoneDelivery = { sendChoice: () => void; status: 'ready' | 'unavailable' | 'syncing' | 'sent' };
+export type PhoneDelivery = { recipient: string } & (ChoicePhoneDelivery | { send: () => Promise<void> });
+
 interface Props {
   text: string;
   onCopy: (copySuccessMessage: string) => void;
   deliver?: 'prompt' | 'result';
   resultCount?: number;
   recipient?: string;
-  phone?: { recipient: string; send: () => Promise<void> };
+  phone?: PhoneDelivery;
 }
 
 export const CopyText: FunctionComponent<Props> = (props): ReactElement => {
@@ -26,7 +29,7 @@ export const CopyText: FunctionComponent<Props> = (props): ReactElement => {
   };
 
   const send = async () => {
-    if (!props.phone || sending) return;
+    if (!props.phone || !('send' in props.phone) || sending) return;
     const { recipient, send: sendMessage } = props.phone;
     setSending(true);
     setFeedback(undefined);
@@ -46,13 +49,16 @@ export const CopyText: FunctionComponent<Props> = (props): ReactElement => {
     </button>
   );
   if (!props.phone) return copyButton;
+  const choice = 'sendChoice' in props.phone ? props.phone : undefined;
+  const busy = sending || choice?.status === 'syncing';
 
   return <div className="phone-message">
     {copyButton}
-    <button type="button" className="button phone-send" aria-label={`Send to phone for ${props.phone.recipient}`} onClick={send} disabled={sending}>
-      {sending ? 'Sending…' : 'Send to phone'}
+    <button type="button" className="button phone-send" aria-label={`${choice?.status === 'sent' ? 'Sent' : 'Send'} to phone for ${props.phone.recipient}`}
+      onClick={choice?.sendChoice ?? send} disabled={busy || (!!choice && choice.status !== 'ready')}>
+      {busy ? 'Sending…' : choice?.status === 'sent' ? 'Sent to phone' : 'Send to phone'}
     </button>
-    {currentFeedback && <p className="save-feedback" role={currentFeedback.error ? 'alert' : 'status'}>
+    {!choice && currentFeedback && <p className="save-feedback" role={currentFeedback.error ? 'alert' : 'status'}>
       {currentFeedback.error || `Sent to ${currentFeedback.recipient}.`}
     </p>}
   </div>;

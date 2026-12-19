@@ -215,10 +215,14 @@ test('a GM can send an edited, private result linked to an answered choice exact
   assert.equal((await api(`${room}/publish`, { token: gm, body: { ...publication, delivery } })).status, 200);
   const choice = (await api(`${room}/player`, ada)).data.inbox.find(message => message.kind === 'choice');
   assert.equal(choice.actions[0].expectsResult, true);
+  assert.deepEqual(choice.messages, ['Choose two players.']);
+  assert.deepEqual((await api(`${room}/player`, ada)).data.pendingResultChoices, []);
   const reply = { id: choice.id, turn: 1, message: 'Neither player registers as the Villain.' };
   assert.equal((await api(`${room}/result`, { token: gm, body: reply })).status, 404);
   const values = { 'fortune-0': 'Morrow', 'fortune-1': 'Evan' };
   assert.equal((await api(`${room}/choices`, { token: ada.token, body: { id: choice.id, turn: 1, values } })).status, 200);
+  assert.deepEqual((await api(`${room}/player`, ada)).data.pendingResultChoices, [choice.id]);
+  assert.deepEqual((await api(`${room}/player`, morrow)).data.pendingResultChoices, []);
   assert.deepEqual((await api(`${room}/gm`, { token: gm })).data.choiceReplies, [{
     id: choice.id, name: 'Ada', role: 'Fortune Teller', turn: 1, expectsResult: true,
   }]);
@@ -229,12 +233,68 @@ test('a GM can send an edited, private result linked to an answered choice exact
   assert.equal((await api(`${room}/result`, { token: gm, body: { ...reply, message: 'Changed after sending.' } })).status, 409);
   assert.equal((await api(`${room}/publish`, { token: gm, body: { ...publication, revision: 1, delivery: [] } })).status, 200);
   const reopened = await restart();
-  const results = (await reopened(`${room}/player`, ada)).data.inbox.filter(message => message.kind === 'result');
+  const phone = (await reopened(`${room}/player`, ada)).data;
+  assert.deepEqual(phone.pendingResultChoices, []);
+  const results = phone.inbox.filter(message => message.kind === 'result');
   assert.equal(results.length, 1);
   assert.equal(results[0].replyTo, choice.id);
   assert.deepEqual(results[0].messages, [reply.message]);
   assert.equal((await reopened(`${room}/gm`, { token: gm })).data.choiceReplies[0].result, reply.message);
   assert.equal((await reopened(`${room}/player`, morrow)).data.inbox.some(message => message.kind === 'result'), false);
+});
+
+test('reissuing a phone choice keeps its instructions and tracks the newest submission after a removal', async t => {
+  const api = await (await start(t))();
+  const { room, gm } = await create(api);
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  const evan = await joinPhone(api, room, gm, 'Evan');
+  for (const phone of [ada, evan]) await api(`${room}/seat`, { token: gm, body: { id: phone.seat, mode: 'approve' } });
+  const delivery = publication.delivery.map(entry => ({ ...entry, actions: entry.actions.map(action => ({
+    ...action, group: entry.role, expectsResult: true, options: [...action.options, option('Ada')],
+  })) }));
+  const phoneView = async () => (await api(`${room}/player`, ada)).data;
+  const publish = (revision, body) => api(`${room}/publish`, { token: gm, body: { ...publication, revision, delivery, ...body } });
+  assert.equal((await publish(0)).status, 200);
+  const initial = (await phoneView()).inbox.find(message => message.kind === 'choice');
+  const answer = (id, first, second) => api(`${room}/choices`, { token: ada.token,
+    body: { id, turn: 1, values: { 'fortune-0': first, 'fortune-1': second } } });
+  assert.equal((await answer(initial.id, 'Evan', 'Morrow')).status, 200);
+  assert.deepEqual((await phoneView()).pendingResultChoices, [initial.id]);
+  assert.equal((await publish(1, { removeSeat: evan.seat, roster: roster.filter(player => player.name !== 'Evan') })).status, 200);
+  const afterRemoval = await phoneView();
+  assert.deepEqual(afterRemoval.pendingResultChoices, []);
+  const followUp = afterRemoval.inbox.find(message => message.kind === 'choice' && !message.response);
+  assert.deepEqual(followUp.messages, initial.messages);
+  assert.equal((await answer(followUp.id, 'Ada', 'Morrow')).status, 200);
+  assert.deepEqual((await phoneView()).pendingResultChoices, [followUp.id]);
+  assert.equal((await api(`${room}/result`, { token: gm, body: { id: initial.id, turn: 1, message: 'Stale.' } })).status, 404);
+});
+
+test('ending a game revokes its GM sessions and pauses play until its password is used again', async t => {
+  const api = await (await start(t))();
+  const previous = await create(api, 'Morgan');
+  const ada = await joinPhone(api, previous.room, previous.gm, 'Ada');
+  await api(`${previous.room}/seat`, { token: previous.gm, body: { id: ada.seat, mode: 'approve' } });
+  await api(`${previous.room}/publish`, { token: previous.gm, body: publication });
+  const next = await create(api, 'Morgan');
+  assert.notEqual(next.room, previous.room);
+  assert.equal((await api(`${previous.room}/end`, { token: ada.token, body: {} })).status, 401);
+  assert.equal((await api(`${previous.room}/end`, { token: previous.gm, body: {} })).status, 200);
+  assert.equal((await api(`${previous.room}/end`, { token: previous.gm, body: {} })).status, 200);
+  assert.equal((await api(`${previous.room}/gm`, { token: previous.gm })).status, 401);
+  const phone = (await api(`${previous.room}/player`, ada)).data;
+  assert.equal(phone.ended, true);
+  assert.equal((await api(`${previous.room}/choices`, { token: ada.token, body: {} })).status, 409);
+  const fresh = (await api(`${next.room}/gm`, { token: next.gm })).data;
+  assert.equal(fresh.phase, 'lobby');
+  assert.deepEqual(fresh.players, []);
+  assert.equal((await api(`${previous.room}/signin`, { body: { password: 'wrong password' } })).status, 401);
+  const resumed = (await api(`${previous.room}/signin`, { body: { password: 'test night' } })).data;
+  const reopened = (await api(`${previous.room}/gm`, { token: resumed.token })).data;
+  assert.equal(reopened.phase, 'night');
+  assert.deepEqual(reopened.players, roster);
+  assert.equal(reopened.snapshot, publication.snapshot);
+  assert.equal((await api(`${previous.room}/player`, ada)).data.ended, undefined);
 });
 
 test('approved phones get only their own role and disclosed traits in the lobby', async t => {
