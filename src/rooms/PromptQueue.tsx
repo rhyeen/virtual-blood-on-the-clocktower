@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
-import { ChoiceReply, Credentials, PromptReceipt, roomRequest } from './api';
+import { Action, ChoiceReply, Credentials, PromptReceipt, roomRequest } from './api';
+import { playerLabel, playerNameKey } from '../components/PlayerAssignment';
 import { StorytellerChoice, StorytellerChoiceProps } from '../components/StorytellerChoice';
 import { bedmakerResultText, PromptAttempt, PromptDetails, PromptProgress, PromptStep, ResultDraft } from './delivery';
 
@@ -16,6 +17,7 @@ interface Props {
   results: QueueResult[];
   receipts: PromptReceipt[];
   connectedNames: string[];
+  playerRoles: ReadonlyMap<string, string>;
   complete: (step: PromptStep) => boolean;
   onDone: (step: PromptStep, done: boolean) => void;
   onSend: (step: PromptStep, messages: PromptAttempt['messages']) => void;
@@ -103,23 +105,30 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
   const bluffs = details?.bluffs;
   const recipients = Array.from(new Set([step.player, ...Object.keys(step.drafts)]));
   const messages = recipients.map(name => ({ name, text: edits[name] ?? step.drafts[name] ?? '' }));
-  const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const sameName = (a: string, b: string) => playerNameKey(a) === playerNameKey(b);
   const connected = (name: string) => queue.connectedNames.some(entry => sameName(entry, name));
   const receipts = queue.receipts.filter(entry => entry.promptKey === step.id && entry.promptVersion === attempt?.version);
   const received = receipts.filter(entry => sameName(entry.name, step.player)).pop();
+  const answered = received?.status === 'answered' || (!attempt && queue.receipts.some(receipt =>
+    !receipt.promptKey && receipt.role === step.role && sameName(receipt.name, step.player) && receipt.status === 'answered'));
+  const optionLabel = ({ label, value }: Action['options'][number]) => label === value ? playerLabel(value, queue.playerRoles) : label;
+  const replies = actions.map(action => {
+    const option = action.options.find(option => option.value === step.selections[action.id]);
+    return { action, label: option && optionLabel(option) };
+  });
   const readyMessages = messages.filter(message => connected(message.name) && message.text.trim());
   const canSend = queue.settled && !step.beforeSend &&
     (step.canSendChoice ? connected(step.player) && !!messages[0].text.trim() : readyMessages.length > 0);
   const awaitingAcknowledgment = (result?.reply.result && !result.reply.acknowledged) ||
     (!attempt?.choice && receipts.some(receipt => !receipt.status));
-  const status = done ? (awaitingAcknowledgment ? 'Done · awaiting acknowledgment' : 'Done') : step.beforeSend ? 'Needs setup'
+  const status = done ? (open && awaitingAcknowledgment ? 'Done · awaiting acknowledgment' : 'Done') : step.beforeSend ? 'Needs setup'
     : attempt && attempt.choice !== !!step.canSendChoice ? 'Action changed'
     : result?.reply.result ? 'Result sent'
     : result && !step.needsReply ? 'Result to send'
     : step.gmWait ? 'GM decision needed'
     : attempt?.manual ? (step.needsReply ? 'Record player choice' : 'Choice recorded')
     : attempt && !receipts.length ? 'Sending…'
-    : received?.status === 'answered' ? 'Reply received'
+    : answered ? 'Reply received'
     : received?.status === 'acknowledged' ? 'Acknowledged'
     : receipts.length ? (attempt?.choice ? 'Waiting for player' : 'Sent to phone')
     : queue.progress.sent.includes(step.id) ? 'Previously sent' : 'Ready to review';
@@ -136,7 +145,9 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
     !!initialSelections || !!initialBluffs || Object.keys(initialSetup).length > 0;
   const sentDifferentText = !attempt?.manual && attempt?.messages.some(message =>
     messages.find(draft => draft.name === message.name)?.text.trim() !== message.text);
-  const replyRecorded = !!actions.length && (attempt?.manual || received?.status === 'answered' || !step.needsReply);
+  const replyRecorded = !!actions.length && (attempt?.manual || answered || !step.needsReply);
+  const replySummary = !open && done && queue.progress.done?.[step.id] === undefined && !queue.progress.skipped.includes(step.id) &&
+    !step.needsReply && (answered || attempt?.manual) ? replies.map(reply => reply.label).join(', ') : '';
   const setupControls = setup.length > 0 && <div className="queue-setup">
     <h3>GM choices</h3>
     <div className="queue-selections">{setup.map(choice => <StorytellerChoice key={choice.label} {...choice}
@@ -150,7 +161,7 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
       <button type="button" className="queue-card-title" aria-expanded={open} onClick={() => onToggle(!open)}>
         <span className="queue-chevron" aria-hidden="true">{open ? '▾' : '▸'}</span>
         <strong>{title}</strong>
-        <small>{status}</small>
+        <small>{status}{replySummary && <span className="queue-reply-summary"> · {replySummary}</span>}</small>
       </button>
       {details?.impairment && <span className="impairment">{details.impairment}</span>}
       <label className="record-check"><input type="checkbox" checked={done} aria-label={`Done for ${title}`}
@@ -204,12 +215,12 @@ function QueueCard({ step, queue, open, onToggle, pending, result, details }: {
             }}>
             <option value="">Select a player</option>
             {action.options.map(option => <option key={option.value} value={option.value}
-              disabled={actions.some(other => other.id !== action.id && step.selections[other.id] === option.value)}>{option.label}</option>)}
+              disabled={actions.some(other => other.id !== action.id && step.selections[other.id] === option.value)}>{optionLabel(option)}</option>)}
           </select>
         </label>)}</div> : replyRecorded ? <dl className="queue-selections recorded-reply">
-          {actions.map(action => <div key={action.id}>
+          {replies.map(({ action, label }) => <div key={action.id}>
             <dt>{action.label}</dt>
-            <dd>{action.options.find(option => option.value === step.selections[action.id])?.label ?? 'Waiting for reply'}</dd>
+            <dd>{label ?? 'Waiting for reply'}</dd>
           </div>)}
         </dl> : <p className="queue-hint">{attempt?.choice ? 'Waiting for the player to reply.' : 'Replies appear here after you send the prompt.'}</p>}
       </div>}

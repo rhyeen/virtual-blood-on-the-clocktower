@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { Game } from '../components/Game';
 import { PlayerScreen, TraitPanel } from '../components/PlayerScreen';
@@ -145,7 +145,8 @@ test('Start sends the selected unused roles privately at the Villain’s opening
   }
 });
 
-test('Player Reference preselects a private message recipient and removal requires confirmation', () => {
+test('the player details modal manages messaging, phone replacement, and removal', async () => {
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ updated: true });
   const sync = jest.spyOn(roomSync, 'useRoomPublisher').mockReturnValue({ error: '', connected: true, settled: true });
   const room: GmRoom = {
     phase: 'lobby', turn: 0, revision: 0, snapshot: null, answers: [], networkAddresses: [], directMessages: [],
@@ -159,24 +160,40 @@ test('Player Reference preselects a private message recipient and removal requir
     render(<Game online={{ credentials: { id: 'room-controls-00', token: 'gm' }, initial: room, room }} />);
     fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: 'Jordan Reyes' } });
     fireEvent.click(screen.getByRole('button', { name: 'Player Reference', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Message Jordan Reyes', exact: true }));
+    expect(screen.queryByRole('button', { name: /^(Message Jordan Reyes|Replace phone for Jordan Reyes|Remove Jordan Reyes)$/ })).not.toBeInTheDocument();
+    const openPlayer = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'View Jordan Reyes’s role and traits' }));
+      return within(screen.getByRole('dialog', { name: 'Jordan Reyes' }));
+    };
+    fireEvent.click(openPlayer().getByRole('button', { name: 'Message Jordan Reyes' }));
+    expect(screen.queryByRole('dialog', { name: 'Jordan Reyes' })).not.toBeInTheDocument();
     const messages = within(screen.getByRole('dialog', { name: 'Private messages' }));
     expect(messages.getByLabelText('Recipient')).toHaveValue('player-seat');
     fireEvent.click(messages.getByRole('button', { name: 'Close' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Jordan Reyes' }));
+    const player = openPlayer();
+    fireEvent.click(player.getByRole('button', { name: 'Replace phone for Jordan Reyes' }));
+    const replace = within(screen.getByRole('dialog', { name: 'Replace phone for Jordan Reyes?' }));
+    expect(replace.getByText(/old phone will disconnect/)).toBeVisible();
+    fireEvent.click(replace.getByRole('button', { name: 'Replace phone' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Replace phone for Jordan Reyes?' })).not.toBeInTheDocument());
+    expect(request).toHaveBeenCalledWith('/room-controls-00/seat', 'gm', { id: 'player-seat', mode: 'replace' });
+
+    fireEvent.click(player.getByRole('button', { name: 'Remove Jordan Reyes' }));
     const confirmation = within(screen.getByRole('dialog', { name: 'Remove Jordan Reyes?' }));
     expect(confirmation.getByText('Are you sure you want to remove this person? They will be permanently removed from the game.')).toBeVisible();
     fireEvent.click(confirmation.getByRole('button', { name: 'Cancel' }));
     expect(sync.mock.calls.at(-1)?.[2]?.removeSeat).toBeUndefined();
     expect(screen.getByRole('combobox', { name: 'Jordan Reyes role' })).toHaveDisplayValue('Oracle');
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Jordan Reyes' }));
+    fireEvent.click(player.getByRole('button', { name: 'Remove Jordan Reyes' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove player' }));
     expect(sync.mock.calls.at(-1)?.[2]).toMatchObject({ removeSeat: 'player-seat', roster: [], delivery: [] });
   } finally {
+    cleanup();
     HTMLDialogElement.prototype.showModal = previousShow;
     HTMLDialogElement.prototype.close = previousClose;
     sync.mockRestore();
+    request.mockRestore();
   }
 });
 
@@ -278,7 +295,8 @@ test('removing a past target reopens that action while a later prompt remains ed
     expect(actions()).toEqual(['bedmaker-0', 'bedmaker-1', 'poisoner']);
     fireEvent.click(screen.getByRole('button', { name: 'Players', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Player Reference', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Casey Ly', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'View Casey Ly’s role and traits' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Casey Ly' })).getByRole('button', { name: 'Remove Casey Ly', exact: true }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Remove Casey Ly?' })).getByRole('button', { name: 'Remove player' }));
     const remaining = { ...initial, seats: initial.seats.filter(seat => seat.name !== 'Casey Ly') };
     rerender(gameWith(remaining));
@@ -331,6 +349,8 @@ test('resending a mistaken Villain choice undoes the confirmed death and accepts
     fireEvent.click(screen.getByRole('button', { name: 'Begin night' }));
     const card = openPrompt('Jordan Reyes · Mad Magician');
     fireEvent.click(card.getByRole('button', { name: 'Send to phone' }));
+    expect(sync.mock.calls.at(-1)?.[2]?.delivery.find(entry => entry.name === 'Jordan Reyes')?.actions[0].options)
+      .toContainEqual({ value: 'Casey Ly', label: 'Casey Ly' });
     rerender(gameWith(answer(1, 'Jordan Reyes')));
     expect(card.getByRole('checkbox')).toBeChecked();
     fireEvent.click(within(screen.getByRole('region', { name: 'Night outcomes' })).getByRole('checkbox', { name: 'Killed' }));
@@ -344,11 +364,15 @@ test('resending a mistaken Villain choice undoes the confirmed death and accepts
     expect(card.getByText('Waiting for the player to reply.')).toBeVisible();
     rerender(gameWith(answer(2, 'Casey Ly')));
     expect(card.getByRole('checkbox')).toBeChecked();
+    expect(card.getByRole('button', { name: /Done · Casey Ly \(Oracle\)/ })).toHaveAttribute('aria-expanded', 'false');
     const result = within(screen.getByRole('region', { name: 'Night outcomes' }));
     expect(result.getByText('Casey Ly')).toBeVisible();
     const correction = openPrompt('Jordan Reyes · Mad Magician');
     fireEvent.click(correction.getByRole('button', { name: 'Edit reply' }));
-    fireEvent.change(correction.getByRole('combobox', { name: 'Mad Magician target' }), { target: { value: 'Jordan Reyes' } });
+    const target = correction.getByRole('combobox', { name: 'Mad Magician target' });
+    expect(target).toHaveDisplayValue('Casey Ly (Oracle)');
+    fireEvent.change(target, { target: { value: 'Jordan Reyes' } });
+    expect(target).toHaveDisplayValue('Jordan Reyes (Mad Magician)');
     expect(result.getByText('Jordan Reyes')).toBeVisible();
     fireEvent.click(correction.getByRole('button', { name: 'Reset edits' }));
     expect(result.getByText('Casey Ly')).toBeVisible();

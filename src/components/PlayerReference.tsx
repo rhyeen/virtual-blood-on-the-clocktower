@@ -52,7 +52,15 @@ function ReferenceRow({ player, characters, traits, management, updateCharacter,
 
   return <li aria-label={name} data-alignment={character?.type} data-killed={status?.killed}>
     <div className="reference-player">
-      <RosterDetailsButton id={referenceId} role={character?.role ?? ''} player={name} traits={traits} className="character-name" />
+      <RosterDetailsButton id={referenceId} role={character?.role ?? ''} player={name} traits={traits} className="character-name"
+        renderActions={management && (close => <div className="dialog-actions roster-dialog-actions">
+          {seat?.approved && management.message && <button type="button" className="button" aria-label={`Message ${name}`} disabled={removing}
+            onClick={() => { close(); management.message?.(seat); }}>Message</button>}
+          {seat && !seat.awaitingPhone && management.replacePhone && <button type="button" className="button" aria-label={`Replace phone for ${name}`}
+            disabled={approving || removing} onClick={confirmReplace}>Replace phone</button>}
+          <button type="button" className="button button-danger" aria-label={`Remove ${name}`} disabled={approving || !!management.removingId}
+            onClick={confirmRemove}>{removing ? 'Removing…' : 'Remove'}</button>
+        </div>)} />
       {management?.approve && <span className="reference-phone">{seat ? seat.approved ? 'Phone approved'
         : seat.awaitingPhone ? 'Waiting for new phone' : 'Waiting for approval' : 'No phone connected'}</span>}
       {!!traits.length && <span className="row-traits">Traits · {traits.join(', ')}</span>}
@@ -75,15 +83,9 @@ function ReferenceRow({ player, characters, traits, management, updateCharacter,
         if (state && management?.updateStatus) management.updateStatus(state.id, next.killed, next.finalVoteUsed);
         else if (character) update(next);
       }} describedBy={referenceId} /></div>}
-      {management && <div className="reference-buttons">
-        {seat && !seat.approved && !seat.awaitingPhone && <button type="button" className="button button-accent" aria-label={`Approve ${name}`} disabled={approving || removing}
+      {seat && !seat.approved && !seat.awaitingPhone && management?.approve &&
+        <button type="button" className="button button-accent reference-approve" aria-label={`Approve ${name}`} disabled={approving || removing}
           onClick={() => void approve()}>{approving ? 'Approving…' : 'Approve'}</button>}
-        {seat?.approved && <button type="button" className="button" aria-label={`Message ${name}`} disabled={removing} onClick={() => management.message?.(seat)}>Message</button>}
-        {seat && !seat.awaitingPhone && management.replacePhone && <button type="button" className="button" aria-label={`Replace phone for ${name}`}
-          disabled={approving || removing} onClick={confirmReplace}>Replace phone</button>}
-        <button type="button" className="button" aria-label={`Remove ${name}`} disabled={approving || !!management.removingId}
-          onClick={confirmRemove}>{removing ? 'Removing…' : 'Remove'}</button>
-      </div>}
       {seat?.approved && bluffs && <SendBluffsButton recipient={name} disabled={removing || bluffs.disabled} send={() => bluffs.send(seat)} />}
       {error && <p className="room-error" role="alert">{error}</p>}
     </div>

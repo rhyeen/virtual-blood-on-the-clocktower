@@ -76,7 +76,11 @@ test('the roster views share edits and the Game room menu holds only room settin
   fireEvent.click(roster.getByRole('button', { name: 'Approve Casey Ly' }));
   await waitFor(() => expect(request).toHaveBeenCalledWith(`/${credentials.id}/seat`, credentials.token, { id: casey.id, mode: 'approve' }));
   rerender(consoleWith());
-  expect(roster.getByRole('button', { name: 'Message Casey Ly' })).toBeVisible();
+  expect(roster.queryByRole('button', { name: 'Message Casey Ly' })).not.toBeInTheDocument();
+  fireEvent.click(roster.getByRole('button', { name: 'View Casey Ly’s role and traits' }));
+  const details = within(screen.getByRole('dialog', { name: 'Casey Ly' }));
+  expect(details.getByRole('button', { name: 'Message Casey Ly' })).toBeVisible();
+  fireEvent.click(details.getByRole('button', { name: 'Close' }));
   const role = roster.getByRole('combobox', { name: 'Jordan Reyes role' });
   fireEvent.change(role, { target: { value: (within(role).getByRole('option', { name: 'Oracle' }) as HTMLOptionElement).value } });
   fireEvent.change(roster.getByRole('combobox', { name: 'Jordan Reyes stance' }), { target: { value: 'evil' } });
@@ -126,6 +130,9 @@ test('the GM can replace the computed Bedmaker number and send it as the choice 
     id: reply.id, turn: 1, message: output,
   });
   rerender(consoleWith([], { seats, turn: 1, phase: 'night', answers, promptReceipts, choiceReplies: [{ ...reply, result: output }] }));
+  const action = within(screen.getByRole('article', { name: 'Jordan Reyes · Bedmaker' }));
+  const done = action.getByRole('button', { name: /Done · Casey Ly \(Oracle\), Taylor Chen \(Gravekeeper\)/ });
+  expect(done).toHaveAttribute('aria-expanded', 'false');
   expect(screen.getByRole('button', { name: 'Finish night' })).toBeEnabled();
 });
 
@@ -233,6 +240,7 @@ test('the impaired Gravekeeper can receive an edited execution clue from the nig
     name: jordan.name, promptKey: JSON.stringify(['Gravekeeper', jordan.name]), promptVersion: 1, messages: [],
   }] }));
   expect(finish).toBeEnabled();
+  expect(card.getByRole('button', { name: `${jordan.name} · Gravekeeper Done` })).toHaveAttribute('aria-expanded', 'false');
   click('Finish night');
   expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
 });

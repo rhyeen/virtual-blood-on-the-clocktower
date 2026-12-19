@@ -546,6 +546,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const synced = useRoomPublisher(online?.credentials, revision, online && ready && (!publishingPhase || queueReady)
     ? { ...live, snapshot, roster, delivery, manualActions, removeSeat: removingPlayer?.id } : undefined, !!initialSnapshot);
   const connectedNames = seats?.filter(seat => seat.approved).map(seat => seat.name) ?? [];
+  const playerRoles = new Map(players.map(({ player, role }) => [playerNameKey(player!), role]));
   const receipts = online?.room.turn === live.turn ? online.room.promptReceipts ?? [] : [];
   const stepMatches = (step: PromptStep, name: string, role: string) => step.role === role && playerNameKey(step.player) === playerNameKey(name);
   const choiceReplies = online?.room.choiceReplies?.filter(reply => {
@@ -667,7 +668,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     turn: live.turn, onDelivery: receiveDelivery, progress,
     renderActions: (actions: PromptStep[], details: Map<string, PromptDetails>) =>
       <PromptQueue key={live.turn} steps={actions} details={details} progress={progress} settled={queueReady && synced.settled} night={live.phase === 'night'}
-        auth={online.credentials} results={results} receipts={receipts} connectedNames={connectedNames} complete={promptComplete}
+        auth={online.credentials} results={results} receipts={receipts} connectedNames={connectedNames} playerRoles={playerRoles} complete={promptComplete}
         onDone={(step, done) => setPromptProgress(current => ({ ...current, done: { ...current.done, [step.id]: done } }))}
         onSend={sendStep} onManual={step => sendStep(step, progress.attempts?.[step.id]?.messages ?? [], true)} onSelect={selectAction} />,
   };
