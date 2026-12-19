@@ -4,7 +4,7 @@ import { resolveDayExecution, resolveNight } from '../engine/night';
 import { DayState, emptyDay } from '../engine/day';
 import { newPlayer, PlayerState } from '../engine/players';
 import { Credentials, GamePhase, GmRoom, Phase, phaseTitle, RecordedAction, roomPath, roomRequest, Seat } from '../rooms/api';
-import { expectsChoiceResult, PromptAttempt, PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
+import { expectsChoiceResult, PromptAttempt, PromptDetails, PromptProgress, PromptStep, releasedDelivery } from '../rooms/delivery';
 import { StorytellerMessageAlert, StorytellerMessages } from '../rooms/DirectMessages';
 import { CreateRoom, GmRoomSettings } from '../rooms/GmControls';
 import { PhaseIndicator } from '../rooms/PhaseIndicator';
@@ -60,7 +60,7 @@ const phaseScreen = { lobby: 'players', opening: 'startGame', day: 'day', night:
 
 const phases = {
   players: { label: 'Players', icon: '♙', title: 'Player roster', description: 'Deal the roles, track your players, and keep the town in order.' },
-  startGame: { label: 'Start', icon: '⚐', title: 'Opening prompts', description: 'Prepare opening clues and copy private role messages for each player.' },
+  startGame: { label: 'Start', icon: '⚐', title: 'Opening prompts', description: 'Prepare opening clues and send private role messages.' },
   day: { label: 'Day', icon: '☀', title: 'Day proceedings', description: 'Record accusations, run votes, and choose the day’s execution.' },
   atNight: { label: 'Night', icon: '☾', title: 'Night phase', description: 'Resolve player actions in order and record what happens before dawn.' },
 };
@@ -579,6 +579,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
     const result = results.find(({ reply }) => stepMatches(step, reply.name, reply.role));
     if (result?.reply.expectsResult && !result.reply.result) return false;
     if (!attempt) return !!progress.legacy || progress.sent.includes(step.id);
+    if (attempt.choice !== !!step.canSendChoice) return false;
     if (attempt.manual) return true;
     if (attempt.choice) return receipts.some(receipt => receipt.promptKey === step.id && receipt.promptVersion === attempt.version && receipt.status === 'answered');
     return attempt.messages.filter(message => message.text.trim()).every(message => receipts.some(receipt =>
@@ -662,10 +663,17 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
         ...(!manual && step.bluffRoles && { sentBluffs: { stepId: step.id, roles: step.bluffRoles } }) };
     });
   };
-  const deliveryProps = { turn: live.turn, onDelivery: receiveDelivery, connectedNames, progress, choiceReplies };
+  const deliveryProps = online && {
+    turn: live.turn, onDelivery: receiveDelivery, progress,
+    renderActions: (actions: PromptStep[], details: Map<string, PromptDetails>) =>
+      <PromptQueue key={live.turn} steps={actions} details={details} progress={progress} settled={queueReady && synced.settled} night={live.phase === 'night'}
+        auth={online.credentials} results={results} receipts={receipts} connectedNames={connectedNames} complete={promptComplete}
+        onDone={(step, done) => setPromptProgress(current => ({ ...current, done: { ...current.done, [step.id]: done } }))}
+        onSend={sendStep} onManual={step => sendStep(step, progress.attempts?.[step.id]?.messages ?? [], true)} onSelect={selectAction} />,
+  };
   const targetPhase = screen === 'startGame' ? 'opening' : screen === 'atNight' ? 'night' : screen === 'day' ? 'day' : undefined;
   const openingComplete = finishedOpening || online?.room.openingCompleted || (live.turn > 0 && live.phase !== 'opening');
-  const showQueue = !!online && publishingPhase && live.phase === targetPhase && queueReady;
+  const showQueue = !!online && publishingPhase && live.phase === targetPhase;
   const split = wideRoster && screen !== 'players' && !showQueue;
   const dead = players.filter(character => character.killed).length;
   const bluffChoices = characters.map((character, index) => ({ character, index })).filter(({ character }) => character.unused && character.isGood);
@@ -679,7 +687,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
   const phaseHint = live.phase === targetPhase
     ? targetPhase === 'day' ? 'Record the town’s decisions, then finish the day.'
       : targetPhase === 'night' && day.closed && mastermindDay ? 'The Mastermind’s final day is next.'
-      : online ? 'Use Player prompts to send actions, review replies, and resolve dependencies.'
+      : online ? 'Work through the actions in order and review replies as they arrive.'
         : 'Work through the prompts and record the results before finishing the phase.'
     : targetPhase === 'opening' && openingComplete
       ? online ? 'Opening is complete. You can still send bluffs and private messages to individual players.'
@@ -765,9 +773,9 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
           {live.phase === 'lobby' && (targetPhase === 'night' || (targetPhase === 'opening' && !openingComplete)) &&
             <button type="button" className="button button-accent" onClick={() => changePhase(targetPhase)}
               disabled={!transitionReady || !players.length || !!winner}>{targetPhase === 'opening' ? 'Begin opening' : 'Begin night'}</button>}
-          {live.phase === 'opening' && targetPhase === 'opening' && <button type="button" className="button" disabled={!canFinish} onClick={() => changePhase('day')}>Finish opening</button>}
         </section>}
-        <div className={showQueue ? 'workspace-grid phase-workspace' : split ? 'phase-split' : screen === 'atNight' ? 'workspace-night' : 'workspace-grid'}>
+        <div className={split ? 'phase-split' : screen === 'startGame' && showQueue ? 'workspace-grid live-opening-grid'
+          : screen === 'atNight' ? 'workspace-night' : 'workspace-grid'}>
           {split && <div className="split-roster">{rosterPanel}</div>}
           {screen === 'players' && rosterPanel}
           {screen === 'day' && <DayScreen key={live.turn} day={day} players={dayPlayers} active={dayActive} settled={transitionReady}
@@ -805,7 +813,7 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
             <div hidden={screen !== 'atNight'} className="phase-view"><AtNightScreen
               characters={characters}
               traits={traits}
-              sidebar={screen === 'atNight' && !showQueue ? sidebar : <></>}
+              sidebar={screen === 'atNight' ? sidebar : <></>}
               sharedRoom={!!online}
               delivery={live.phase === 'night' ? deliveryProps : undefined}
               onFinishNight={live.phase === 'night' ? () => changePhase('day') : undefined}
@@ -864,14 +872,12 @@ export const Game: FunctionComponent<{ online?: OnlineGame }> = ({ online }): Re
               setBedmakerChoices={setBedmakerChoices}
             /></div>
           }
-          {online && publishingPhase && queueReady && <aside className="workspace-side phase-queue" hidden={!showQueue} aria-label="Prompt sending">
-            <PromptQueue key={live.turn} steps={steps} progress={progress} settled={synced.settled} night={live.phase === 'night'}
-              auth={online.credentials} results={results} receipts={receipts} connectedNames={connectedNames} complete={promptComplete}
-              onDone={(step, done) => setPromptProgress(current => ({ ...current, done: { ...current.done, [step.id]: done } }))}
-              onSend={sendStep} onManual={step => sendStep(step, progress.attempts?.[step.id]?.messages ?? [], true)} onSelect={selectAction} />
-          </aside>}
-          {screen !== 'atNight' && !split && !showQueue && <aside className="workspace-side" aria-label="Game details">{sidebar}</aside>}
+          {screen !== 'atNight' && !split && <aside className="workspace-side" aria-label="Game details">{sidebar}</aside>}
         </div>
+        {live.phase === 'opening' && targetPhase === 'opening' && <section className="panel night-toolbar phase-footer" aria-label="Opening controls">
+          <p>{canFinish ? 'Continue to Day when the opening is ready.' : 'Complete the opening actions to continue.'}</p>
+          <button type="button" className="button button-accent" disabled={!canFinish} onClick={() => changePhase('day')}>Finish opening</button>
+        </section>}
       </main>
       {online && roomSettings && <GmRoomSettings auth={online.credentials} room={online.room} phase={live.phase} startHandoff={online.startHandoff}
         error={synced.error || online.connectionError} connected={synced.connected} settled={synced.settled} close={() => setRoomSettings(false)} />}

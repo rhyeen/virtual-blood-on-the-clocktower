@@ -128,7 +128,7 @@ test('Start sends the selected unused roles privately at the Villain’s opening
     openPrompt('Jordan Reyes · Mad Magician');
     const villain = within(screen.getByRole('article', { name: 'Jordan Reyes · Mad Magician' }));
     expect(villain.getByRole('button', { name: 'Send to phone' })).toBeDisabled();
-    expect(screen.getByText('Choose three bluff roles for Jordan Reyes in the Villain’s action card.')).toBeVisible();
+    expect(screen.getByText('Choose three bluff roles before sending.')).toBeVisible();
     const openingPicker = within(screen.getByRole('region', { name: 'Villain bluffs' }));
     fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Gravekeeper' }));
     fireEvent.click(openingPicker.getByRole('checkbox', { name: 'Oracle' }));
@@ -301,7 +301,8 @@ test('removing a past target reopens that action while a later prompt remains ed
     expect(await result.findByText(/Sent to Avery Lee/)).toBeVisible();
     rerender(gameWith({ ...remaining, turn: 1, answers: [{ ...poisoner, value: 'Jordan Reyes' }], promptReceipts: [receipt],
       manualResults: [{ seatId: '1', role: 'Bedmaker', targets: ['Jordan Reyes', 'Pat Kim'], result: '2 players used their ability tonight.', acknowledged: true }] }));
-    expect(result.getByText(/Acknowledged by Avery Lee/)).toBeVisible();
+    const reviewed = openPrompt('Avery Lee · Bedmaker');
+    expect(reviewed.getByText(/Acknowledged by Avery Lee/)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Finish night' })).toBeEnabled();
   } finally {
     HTMLDialogElement.prototype.showModal = originalShow;
@@ -332,21 +333,25 @@ test('resending a mistaken Villain choice undoes the confirmed death and accepts
     fireEvent.click(card.getByRole('button', { name: 'Send to phone' }));
     rerender(gameWith(answer(1, 'Jordan Reyes')));
     expect(card.getByRole('checkbox')).toBeChecked();
-    fireEvent.click(within(screen.getByRole('region', { name: 'Resulting Deaths' })).getByRole('checkbox', { name: 'Killed' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Night outcomes' })).getByRole('checkbox', { name: 'Killed' }));
     const roster = () => sync.mock.calls.at(-1)?.[2]?.roster;
     expect(roster()?.find(player => player.name === 'Jordan Reyes')?.killed).toBe(true);
     fireEvent.click(card.getByRole('checkbox'));
     expect(card.getByRole('checkbox')).not.toBeChecked();
     fireEvent.click(card.getByRole('button', { name: 'Resend to phone' }));
     expect(roster()?.find(player => player.name === 'Jordan Reyes')?.killed).toBe(false);
-    expect(card.getByRole('combobox', { name: 'Mad Magician target' })).toHaveValue('');
+    expect(card.queryByRole('combobox', { name: 'Mad Magician target' })).not.toBeInTheDocument();
+    expect(card.getByText('Waiting for the player to reply.')).toBeVisible();
     rerender(gameWith(answer(2, 'Casey Ly')));
     expect(card.getByRole('checkbox')).toBeChecked();
-    const result = within(screen.getByRole('region', { name: 'Resulting Deaths' }));
+    const result = within(screen.getByRole('region', { name: 'Night outcomes' }));
     expect(result.getByText('Casey Ly')).toBeVisible();
-    fireEvent.click(card.getByRole('button', { name: 'Edit reply' }));
-    fireEvent.change(card.getByRole('combobox', { name: 'Mad Magician target' }), { target: { value: 'Jordan Reyes' } });
+    const correction = openPrompt('Jordan Reyes · Mad Magician');
+    fireEvent.click(correction.getByRole('button', { name: 'Edit reply' }));
+    fireEvent.change(correction.getByRole('combobox', { name: 'Mad Magician target' }), { target: { value: 'Jordan Reyes' } });
     expect(result.getByText('Jordan Reyes')).toBeVisible();
+    fireEvent.click(correction.getByRole('button', { name: 'Reset edits' }));
+    expect(result.getByText('Casey Ly')).toBeVisible();
   } finally {
     sync.mockRestore();
   }

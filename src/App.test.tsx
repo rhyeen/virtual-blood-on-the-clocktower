@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import App from './App';
 import { localGameKey } from './utils/gameSave';
 import { allCharacters, allTraits } from './components/Game';
@@ -79,7 +79,7 @@ test('counts the Recluse as evil in the Gossipmonger opening clue', () => {
   expect(prompt('Gossipmonger').getByText(/Both are evil/)).toBeVisible();
 });
 
-test('copies a player’s opening role and revealed traits together', async () => {
+test('shows a player’s opening role and revealed traits together', () => {
   render(<App />);
   assignPlayers({ 'Fortune Teller': 'Frank', Oracle: 'Ollie', Saint: 'Frank', Recluse: 'Frank', Drunk: 'Frank' });
   shareUnused('Bedmaker', 'Hero', 'Grandparent');
@@ -92,20 +92,8 @@ test('copies a player’s opening role and revealed traits together', async () =
   expect(prompt('Oracle').queryByText(/You have the .* trait/)).not.toBeInTheDocument();
   expect(screen.queryByText(/You have the Drunk trait|^(Saint|Recluse):$/)).not.toBeInTheDocument();
 
-  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-  const writeText = jest.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-  try {
-    fireEvent.click(message);
-    await waitFor(() => expect(screen.getByText(/Copied to clipboard:/)).toBeVisible());
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(
-      /^You are the Fortune Teller\.[\s\S]*\n\nYou have the Saint trait\.[\s\S]*\n\nYou have the Recluse trait\./,
-    ));
-  } finally {
-    Reflect.deleteProperty(navigator, 'clipboard');
-    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
-  }
+  expect(message).toHaveTextContent('You have the Recluse trait.');
+  expect(prompt('Fortune Teller').queryByRole('button', { name: /copy/i })).not.toBeInTheDocument();
 });
 
 test.each([

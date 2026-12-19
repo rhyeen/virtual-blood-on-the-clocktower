@@ -1,13 +1,14 @@
-import { ChangeEvent, FunctionComponent, ReactElement, useMemo, useState } from 'react';
+import { ChangeEvent, FunctionComponent, ReactElement, useMemo } from 'react';
 import { Character, Trait } from '../entities/characters';
-import { buildPromptSteps, DeliveryProps, displayPlayerPrompt, PhaseDelivery, promptAnchor, promptDelivery, promptKey } from '../rooms/delivery';
+import { buildPhaseActions, DeliveryProps, PhaseDelivery } from '../rooms/delivery';
 import { hasDistinctPlayers } from '../utils/playerChoices';
 import { shuffleArray } from '../utils/shuffle';
 import { StorytellerText } from './StorytellerText';
 import { bluffAnnouncement } from '../rooms/bluffRoles';
 import { BluffRoles, MAX_BLUFF_ROLES } from './BluffRoles';
-import { CopyFeedback, PromptCard } from './PromptCard';
-import { CopyText } from './CopyText';
+import { PromptCard } from './PromptCard';
+import { PromptMessage } from './PromptMessage';
+import { StorytellerChoice } from './StorytellerChoice';
 
 type PlayerUndef = string | undefined;
 type CharUndef = Character | undefined;
@@ -27,7 +28,7 @@ interface Props {
   investigatorChoice: PlayerUndef;
   setInvestigatorChoice: (player: PlayerUndef) => void;
   medicineDoctorChoices: [PlayerUndef, PlayerUndef];
-  setMedicineDoctorChoices: (players: [PlayerUndef, PlayerUndef]) => void;
+  setMedicineDoctorChoices: React.Dispatch<React.SetStateAction<[PlayerUndef, PlayerUndef]>>;
   grandParentChoice: PlayerUndef;
   setGrandParentChoice: (player: PlayerUndef) => void;
   townguardChoices: [PlayerUndef, PlayerUndef];
@@ -41,11 +42,6 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   const traitPrompts: [Trait, string][] = [];
   const chs = props.characters;
   const trs = props.traits;
-  const [ copyTextMessage, setCopyTextMessage ] = useState<string>('');
-
-  const copyText = (copySuccessMessage: string) => {
-    setCopyTextMessage(copySuccessMessage);
-  };
   
   const charUndef = (player: PlayerUndef): CharUndef => {
     return chs.find(c => c.player === player);
@@ -64,12 +60,8 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
   const minion = chs.find(c => c.type === 'minion' && c.player);
   const villain = chs.find(c => c.type === 'villain' && c.player);
   const progress = props.delivery?.progress;
-  const villainStep = villain && promptKey(villain);
-  const bluffsLocked = !!villainStep && !!progress?.sent.includes(villainStep);
-  const sentBluffs = progress?.sentBluffs;
-  const bluffRoles = bluffsLocked && sentBluffs && sentBluffs.stepId === villainStep ? sentBluffs.roles
-    : props.bluffChoices.filter(({ character }) => character.sharedWithVillainIfUnused).map(({ character }) => character.role);
-  const bluffsReady = bluffRoles.length === MAX_BLUFF_ROLES || bluffsLocked || !!progress?.legacy;
+  const bluffRoles = props.bluffChoices.filter(({ character }) => character.sharedWithVillainIfUnused).map(({ character }) => character.role);
+  const bluffsReady = bluffRoles.length === MAX_BLUFF_ROLES || !!progress?.legacy;
 
   const investigatorCandidates = useMemo(() => {
     const candidates = [minion?.player, props.investigatorChoice];
@@ -172,7 +164,7 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
           <option value={''} key="_NULL">Select Player</option>
           {players.map(p => <option value={p} key={p} disabled={p === props.gossipmongerChoices[0]} data-sibling-selection={p === props.gossipmongerChoices[0]}>{p}</option>)}
         </select>
-        {!!response && <CopyText deliver="result" text={response} onCopy={copyText} />}
+        {!!response && <PromptMessage deliver="result" text={response} />}
       </div>
     )]);
   }
@@ -189,15 +181,14 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
       You know that either ${investigatorCandidates[0]} or ${investigatorCandidates[1]} is the ${minion?.role} Minion.
     ` : <StorytellerText text="Select a player to appear to be the minion" />, (
       <div className="choice-row">
-        <select
-          className="storyTellerChoice"
-          aria-label="Investigator decoy"
+        <StorytellerChoice
+          label="Investigator decoy"
           value={props.investigatorChoice}
-          onChange={(e) => props.setInvestigatorChoice(selectPlayer(e))}
+          onSelect={value => props.setInvestigatorChoice(value)}
         >
           <option value={''} key="_NULL">Registers as Minion</option>
           {playerCharacters.map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
-        </select>
+        </StorytellerChoice>
       </div>
     )]);
   }
@@ -219,34 +210,26 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
       You know that either ${medicineCandidates[0]} or ${medicineCandidates[1]} is the ${charUndef(props.medicineDoctorChoices[0])?.role} Townsfolk.
     ` : <StorytellerText text="Select a Townsfolk and another player to appear as that Townsfolk" />, (
       <div className="choice-row">
-        <select
-          className="storyTellerChoice"
-          aria-label="Medicine Doctor target"
+        <StorytellerChoice
+          label="Medicine Doctor target"
           value={props.medicineDoctorChoices[0]}
-          onChange={(e) => props.setMedicineDoctorChoices([
-            selectPlayer(e),
-            props.medicineDoctorChoices[1],
-          ])}
+          onSelect={value => props.setMedicineDoctorChoices(([, second]) => [value, second])}
         >
           <option value={''} key="_NULL">Target Townsfolk</option>
           {playerCharacters.filter(c => c.isGood).map(c => (
             <option value={c.player} key={c.player} disabled={c.player === props.medicineDoctorChoices[1]}>{`${c.player} (${c.role})`}</option>
           ))}
-        </select>
-        <select
-          className="storyTellerChoice"
-          aria-label="Medicine Doctor decoy"
+        </StorytellerChoice>
+        <StorytellerChoice
+          label="Medicine Doctor decoy"
           value={props.medicineDoctorChoices[1]}
-          onChange={(e) => props.setMedicineDoctorChoices([
-            props.medicineDoctorChoices[0],
-            selectPlayer(e),
-          ])}
+          onSelect={value => props.setMedicineDoctorChoices(([first]) => [first, value])}
         >
           <option value={''} key="_NULL">Registers as Townsfolk</option>
           {playerCharacters.map(c => (
             <option value={c.player} key={c.player} disabled={c.player === props.medicineDoctorChoices[0]}>{`${c.player} (${c.role})`}</option>
           ))}
-        </select>
+        </StorytellerChoice>
       </div>
     )]);
   }
@@ -270,15 +253,14 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
       If the Villain kills your grandchild, you die too.
     ` : <StorytellerText text="Select a player to be the grandchild" />, (
       <div className="choice-row">
-        <select
-          className="storyTellerChoice"
-          aria-label="Grandchild"
+        <StorytellerChoice
+          label="Grandchild"
           value={props.grandParentChoice}
-          onChange={(e) => props.setGrandParentChoice(selectPlayer(e))}
+          onSelect={value => props.setGrandParentChoice(value)}
         >
           <option value={''} key="_NULL">Select Grandchild</option>
           {playerCharacters.filter(c => c.isGood && c.player !== grandParent.player).map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
-        </select>
+        </StorytellerChoice>
       </div>
     )]);
   }
@@ -349,16 +331,15 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
     Note that 1 other player registers as a Villain that is not actually the Villain.
     ` : <StorytellerText text="Select a player to register as a Villain" />, (
       <div className="choice-row">
-        <select
-          className="storyTellerChoice"
-          aria-label="Fortune Teller decoy"
+        <StorytellerChoice
+          label="Fortune Teller decoy"
           value={props.fortuneTellerChoice}
-          onChange={(e) => props.setFortuneTellerChoice(selectPlayer(e))}
+          onSelect={value => props.setFortuneTellerChoice(value)}
         >
           <option value={''} key="_NULL">Select Register as Villain</option>
           {playerCharacters.filter(c => c.type !== 'villain' && !trs.some(trait => trait.role === 'Recluse' && trait.player === c.player))
             .map(c => <option value={c.player} key={c.player}>{`${c.player} (${c.role})`}</option>)}
-        </select>
+        </StorytellerChoice>
       </div>
     )]);
   }
@@ -537,49 +518,58 @@ export const StartGameScreen: FunctionComponent<Props> = (props): ReactElement =
 
   const cards = prompts.map(([recipient, message, controls], index) => {
     const picksBluffs = index === villainIntro;
-    const copyableMessages = typeof message === 'string' ? [message] : [];
+    const messages = typeof message === 'string' ? [message] : [];
     if (rolePromptByPlayer.get(recipient.player) === index) {
-      copyableMessages.push(...traitPrompts.filter(([trait]) => trait.player === recipient.player).map(([, text]) => text));
+      messages.push(...traitPrompts.filter(([trait]) => trait.player === recipient.player).map(([, text]) => text));
     }
-    const copyableText = copyableMessages.map(text => text.trim()).join('\n\n');
+    const text = messages.map(part => part.trim()).join('\n\n');
     const impaired = recipient.isDrunk(trs);
     const clue = ['Investigator', 'Medicine Doctor', 'Grandparent'].includes(recipient.role);
+    const renderBluffs = picksBluffs && villain?.player
+      ? (onChange: Props['updateBluff']) => <BluffRoles choices={props.bluffChoices} selectedCount={bluffRoles.length}
+        villain={villain.player!} onChange={onChange} send={props.resendBluffs} />
+      : undefined;
+    const bluffs = renderBluffs && {
+      render: renderBluffs, selected: bluffRoles, onChange: props.updateBluff,
+      restore: (roles: string[]) => {
+        props.bluffChoices.filter(({ character }) => character.sharedWithVillainIfUnused && !roles.includes(character.role))
+          .forEach(({ index }) => props.updateBluff(index, false));
+        props.bluffChoices.filter(({ character }) => !character.sharedWithVillainIfUnused && roles.includes(character.role))
+          .forEach(({ index }) => props.updateBluff(index, true));
+      },
+    };
     const body = <>
-      {picksBluffs && villain?.player && <BluffRoles choices={props.bluffChoices} selectedCount={bluffRoles.length} villain={villain.player}
-        locked={bluffsLocked} onChange={props.updateBluff} send={props.resendBluffs} />}
+      {!props.delivery && renderBluffs?.(props.updateBluff)}
       {typeof message !== 'string' && <div>{message}</div>}
-      {copyableText && (!picksBluffs || bluffsReady) && <CopyText onCopy={copyText} text={copyableText} deliver={clue ? 'result' : 'prompt'} />}
+      {text && (!picksBluffs || bluffsReady || props.delivery) && <PromptMessage text={text} deliver={clue ? 'result' : 'prompt'} />}
     </>;
-    const preparation = picksBluffs && !bluffsReady && props.bluffChoices.length < MAX_BLUFF_ROLES
-      ? 'Fewer than three unused good roles are available for the Villain. Free up more roles or skip this prompt.'
-      : typeof message !== 'string' && message.type === StorytellerText ? message.props.text : undefined;
-    const beforeSend = picksBluffs && !bluffsReady ? `Choose three bluff roles for ${villain?.player} in the Villain’s action card.` : undefined;
-    return { recipient, impaired, body, controls, preparation, beforeSend, bluffRoles: picksBluffs ? bluffRoles : undefined };
+    const preparation = typeof message !== 'string' && message.type === StorytellerText ? message.props.text : undefined;
+    const beforeSend = picksBluffs && !bluffsReady
+      ? props.bluffChoices.length < MAX_BLUFF_ROLES
+        ? 'Fewer than three unused good roles are available. Free up more roles or mark this action done.'
+        : 'Choose three bluff roles before sending.'
+      : preparation && controls ? preparation : undefined;
+    return { recipient, impaired, impairment: impaired ? 'Drunk' : undefined, body, controls, preparation, beforeSend, bluffs,
+      bluffRoles: picksBluffs ? bluffRoles : undefined };
   });
 
+  if (props.delivery) {
+    const actions = buildPhaseActions(cards.map(card => ({ ...card, contents: [card.body, card.controls] })));
+    return <>
+      <PhaseDelivery {...props.delivery} steps={actions.steps} />
+      {props.delivery.renderActions(actions.steps, actions.details)}
+    </>;
+  }
   return (
     <section className="panel phase-panel" aria-labelledby="opening-title">
       <div className="panel-heading">
-        <div><h2 id="opening-title">Player messages</h2><p>{props.sharedRoom
-          ? 'Review opening messages and set any GM clues. Approved players can reply on their phones once opening is live.'
-          : 'Use Copy to share messages manually. Create an online game to send them to phones.'}</p></div>
-        <span className="panel-count">{cards.length}</span>
+        <div><h2 id="opening-title">Opening actions</h2><p>Review role introductions and prepare opening clues.</p></div>
       </div>
       <div className="prompt-list">
-        {cards.map(({ recipient, impaired, body, controls }, index) => {
-          const delivery = promptDelivery(recipient, props.delivery);
-          const id = promptKey(recipient);
-          const first = cards.findIndex(card => promptKey(card.recipient) === id) === index;
-          return <PromptCard key={index} recipient={recipient} anchor={first ? promptAnchor(id) : undefined} returnToQueue={!!delivery}
-            impairment={impaired ? 'Drunk' : undefined}
-            controls={displayPlayerPrompt(controls, recipient.player, delivery, impaired)}>
-            {displayPlayerPrompt(body, recipient.player, delivery, impaired)}
-          </PromptCard>;
-        })}
+        {cards.map(({ recipient, impairment, body, controls }, index) =>
+          <PromptCard key={index} recipient={recipient} impairment={impairment} controls={controls}>{body}</PromptCard>)}
         {!cards.length && <p className="empty-state">Assign roles in Players to generate opening messages.</p>}
       </div>
-      {props.delivery && <PhaseDelivery {...props.delivery} steps={buildPromptSteps(cards.map(card => ({ ...card, contents: [card.body, card.controls] })))} />}
-      <CopyFeedback message={copyTextMessage} dismiss={() => setCopyTextMessage('')} />
     </section>
   );
 }

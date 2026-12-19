@@ -258,6 +258,6 @@ describe('gameplay and save regressions', () => {
 
     clickButton('Night');
     expect(screen.queryByText('Vampire requires a minion.')).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Resulting Deaths' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Night outcomes' })).toBeVisible();
   });
 });

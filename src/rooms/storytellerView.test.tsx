@@ -161,3 +161,78 @@ test('only unread messages addressed to the GM pop up, and Reply preselects the 
   fireEvent.click(composer.getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
+
+test('the opening action builds a clue from its own GM choice and resets the choice and text together', () => {
+  const taylor = { id: 'taylor-seat', name: 'Taylor Chen', approved: true };
+  render(consoleWith([], { seats: [jordan, casey, taylor] }));
+  for (const [role, name] of [['Grandparent', jordan.name], ['Oracle', casey.name], ['Bedmaker', taylor.name]]) {
+    fireEvent.change(screen.getByRole('combobox', { name: `${role} player` }), { target: { value: name } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Start', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Begin opening' }));
+  const card = within(screen.getByRole('article', { name: `${jordan.name} · Grandparent` }));
+  if (!card.queryByRole('textbox')) fireEvent.click(card.getByRole('button', { name: /Grandparent/ }));
+  const prompt = card.getByRole('textbox', { name: 'Prompt to send' });
+  const grandchild = card.getByRole('combobox', { name: 'Grandchild' });
+  const send = card.getByRole('button', { name: 'Send to phone' });
+  expect(send).toBeDisabled();
+  fireEvent.change(grandchild, { target: { value: casey.name } });
+  expect((prompt as HTMLTextAreaElement).value).toContain(`${casey.name} and is the Oracle`);
+  expect(send).toBeEnabled();
+  fireEvent.click(send);
+  fireEvent.change(grandchild, { target: { value: taylor.name } });
+  expect((prompt as HTMLTextAreaElement).value).toContain(`${taylor.name} and is the Bedmaker`);
+  fireEvent.change(prompt, { target: { value: 'My amended clue.' } });
+  fireEvent.click(card.getByRole('button', { name: 'Reset edits' }));
+  expect(grandchild).toHaveValue(casey.name);
+  expect((prompt as HTMLTextAreaElement).value).toContain(`${casey.name} and is the Oracle`);
+});
+
+test('the impaired Gravekeeper can receive an edited execution clue from the night action', () => {
+  const { rerender } = render(consoleWith());
+  const assign = (role: string, name: string) => fireEvent.change(screen.getByRole('combobox', { name: role }), { target: { value: name } });
+  assign('Gravekeeper player', jordan.name);
+  assign('Drunk trait player', jordan.name);
+  assign('Oracle player', casey.name);
+
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name, exact: true }));
+  click('Start');
+  click('Begin opening');
+  for (const title of [`${jordan.name} · Gravekeeper`, `${casey.name} · Oracle`]) {
+    fireEvent.click(screen.getByRole('checkbox', { name: `Done for ${title}` }));
+  }
+  click('Finish opening');
+  const execution = screen.getByRole('combobox', { name: 'Player to execute' });
+  fireEvent.change(execution, { target: { value: within(execution).getByRole('option', { name: casey.name }).getAttribute('value') } });
+  click('Finish day');
+
+  const actions = screen.getByRole('region', { name: 'Night actions' });
+  expect(within(actions).getAllByRole('article')).toHaveLength(1);
+  const card = within(within(actions).getByRole('article', { name: `${jordan.name} · Gravekeeper` }));
+  expect(card.getByText('Drunk')).toBeVisible();
+  expect(card.queryByRole('button', { name: /copy|view action/i })).not.toBeInTheDocument();
+  const text = card.getByRole('textbox', { name: 'Prompt to send' });
+  const suggestion = `${casey.name}, who was executed today, was the Oracle.`;
+  expect(text).toHaveValue(suggestion);
+  fireEvent.change(text, { target: { value: 'Discard this edit.' } });
+  fireEvent.click(card.getByRole('button', { name: 'Reset edits' }));
+  expect(text).toHaveValue(suggestion);
+
+  const finish = screen.getByRole('button', { name: 'Finish night' });
+  expect(finish).toBeDisabled();
+  expect(actions.compareDocumentPosition(finish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Night outcomes' }).compareDocumentPosition(finish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.change(text, { target: { value: `${casey.name} was the Hero.` } });
+  fireEvent.click(card.getByRole('button', { name: 'Send to phone' }));
+  const publisher = jest.mocked(roomSync.useRoomPublisher);
+  expect(publisher.mock.calls.at(-1)?.[2]?.delivery.find(entry => entry.name === jordan.name)?.runs).toEqual([
+    expect.objectContaining({ mode: 'info', text: `${casey.name} was the Hero.` }),
+  ]);
+  expect(finish).toBeDisabled();
+  rerender(consoleWith([], { phase: 'night', turn: 3, promptReceipts: [{
+    name: jordan.name, promptKey: JSON.stringify(['Gravekeeper', jordan.name]), promptVersion: 1, messages: [],
+  }] }));
+  expect(finish).toBeEnabled();
+  click('Finish night');
+  expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
+});

@@ -21,7 +21,7 @@ export function shareUnused(...roles: string[]) {
 }
 
 export function prompt(role: string) {
-  return within(screen.getByText(`${role}:`, { exact: true }).parentElement!.parentElement!);
+  return within(screen.getByText(role, { exact: true, selector: '.prompt-role' }).closest('article')!);
 }
 
 export function choose(select: HTMLElement, value: string) {
@@ -43,7 +43,7 @@ export function chooseFor(role: string, player: string, choiceIndex = 0) {
 }
 
 export function results() {
-  return within(screen.getByRole('region', { name: 'Resulting Deaths' }));
+  return within(screen.getByRole('region', { name: 'Night outcomes' }));
 }
 
 export function savedGame() {

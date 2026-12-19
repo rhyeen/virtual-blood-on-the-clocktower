@@ -1,12 +1,13 @@
-import { Children, cloneElement, isValidElement, ReactNode, useEffect } from 'react';
-import { ChoicePhoneDelivery, CopyText, PhoneDelivery } from '../components/CopyText';
+import { Children, isValidElement, ReactNode, useEffect } from 'react';
+import { PromptMessage, normalizePrompt } from '../components/PromptMessage';
+import { StorytellerChoice, StorytellerChoiceProps } from '../components/StorytellerChoice';
 import { Character, Trait } from '../entities/characters';
-import { Action, ChoiceReply, PromptRun } from './api';
+import { Action, PromptRun } from './api';
 
 export type DeliveryEntry = { name: string; messages: string[]; actions: Action[]; runs?: PromptRun[] };
 export type ResultDraft = { text: string; count?: number };
 export type PromptStep = {
-  id: string; player: string; role: string; entries: DeliveryEntry[];
+  id: string; player: string; role: string; entries: DeliveryEntry[]; drafts: Record<string, string>;
   needsReply: boolean; selectedTargets: string[]; selections: Record<string, string>; blocked?: string; canSendChoice?: boolean;
   beforeSend?: string; gmWait?: string; result?: ResultDraft; bluffRoles?: string[];
 };
@@ -14,23 +15,26 @@ export type PromptAttempt = { version: number; manual?: boolean; choice?: boolea
 export type PromptProgress = { turn: number; sent: string[]; skipped: string[]; current?: string; legacy?: boolean; deadAtStart?: string[];
   sentBluffs?: { stepId: string; roles: string[] }; attempts?: Record<string, PromptAttempt>; done?: Record<string, boolean> };
 export type DeliverPhase = (turn: number, steps: PromptStep[]) => void;
+export type PromptDetails = {
+  impairment?: string;
+  setup: StorytellerChoiceProps[];
+  bluffs?: {
+    selected: string[];
+    render: (onChange: (index: number, checked: boolean) => void) => ReactNode;
+    onChange: (index: number, checked: boolean) => void;
+    restore: (roles: string[]) => void;
+  };
+};
 export type DeliveryProps = {
   turn: number;
   onDelivery: DeliverPhase;
-  connectedNames?: string[];
-  sendToPhone?: (name: string, message: string) => Promise<void>;
-  progress?: PromptProgress;
-  manualReply?: string;
-  manualChoice?: boolean;
-  lockChoices?: boolean;
-  choicePhones?: ReadonlyMap<string, ChoicePhoneDelivery>;
-  choicePhone?: ChoicePhoneDelivery;
-  choiceReplies?: ChoiceReply[];
-  hasPhoneReply?: boolean;
+  progress: PromptProgress;
+  renderActions: (steps: PromptStep[], details: Map<string, PromptDetails>) => ReactNode;
 };
 
 type DeliveryCard = {
-  recipient: Character | Trait; contents: ReactNode; impaired?: boolean; preparation?: string; beforeSend?: string; gmWait?: string; bluffRoles?: string[];
+  recipient: Character | Trait; contents: ReactNode; impaired?: boolean; impairment?: string;
+  preparation?: string; beforeSend?: string; gmWait?: string; bluffRoles?: string[]; bluffs?: PromptDetails['bluffs'];
 };
 
 type DeliveryNode = {
@@ -39,7 +43,6 @@ type DeliveryNode = {
   deliver?: 'prompt' | 'result';
   resultCount?: number;
   recipient?: string;
-  phone?: PhoneDelivery;
   'data-action'?: string;
   'data-other-player'?: boolean;
   'data-sibling-selection'?: boolean;
@@ -49,10 +52,6 @@ type DeliveryNode = {
   disabled?: boolean;
 };
 
-function normalize(message: string) {
-  return message.trim().split(/\n\s*\n/).map(paragraph => paragraph.replace(/\s+/g, ' ').trim()).join('\n\n');
-}
-
 const resultRoles = new Set(['Bedmaker', 'Fortune Teller', 'Gossipmonger', 'Ravenkeeper', 'Spy']);
 export const expectsChoiceResult = (role: string) => resultRoles.has(role);
 export const bedmakerResultText = (count: number) => `${count} ${count === 1 ? 'player used' : 'players used'} their ability tonight.`;
@@ -61,6 +60,8 @@ function inspectDelivery(cards: DeliveryCard[]) {
   const entries = new Map<string, DeliveryEntry>();
   const choices = new Map<string, { value?: string; options: string[] }>();
   const results: ResultDraft[] = [];
+  const drafts = new Map<string, string[]>();
+  const setup: StorytellerChoiceProps[] = [];
   function player(name: string) {
     const existing = entries.get(name);
     if (existing) return existing;
@@ -74,13 +75,18 @@ function inspectDelivery(cards: DeliveryCard[]) {
     const walk = (node: ReactNode) => Children.forEach(node, child => {
       if (!isValidElement<DeliveryNode>(child)) return;
       const props = child.props;
-      if (child.type === CopyText && props.deliver && props.text) {
+      if (child.type === StorytellerChoice) {
+        setup.push(child.props as StorytellerChoiceProps);
+        return;
+      }
+      if (child.type === PromptMessage && props.deliver && props.text) {
         const target = props.recipient || name;
-        const text = normalize(props.text);
+        const text = normalizePrompt(props.text);
         if (props.deliver === 'result' && target === name && expectsChoiceResult(recipient.role)) {
           results.push({ text, count: props.resultCount });
-        } else if (props.deliver !== 'result' || !impaired) {
-          player(target).messages.push(text);
+        } else {
+          drafts.set(target, [...(drafts.get(target) ?? []), text]);
+          if (props.deliver !== 'result' || !impaired) player(target).messages.push(text);
         }
         return;
       }
@@ -106,7 +112,8 @@ function inspectDelivery(cards: DeliveryCard[]) {
     });
     walk(contents);
   }
-  return { entries: Array.from(entries.values()), choices, result: results[results.length - 1] };
+  return { entries: Array.from(entries.values()), choices, result: results[results.length - 1], setup,
+    drafts: Object.fromEntries(Array.from(drafts, ([name, messages]) => [name, messages.join('\n\n')])) };
 }
 
 export function phaseDelivery(cards: DeliveryCard[]): DeliveryEntry[] {
@@ -114,9 +121,9 @@ export function phaseDelivery(cards: DeliveryCard[]): DeliveryEntry[] {
 }
 
 export const promptKey = (recipient: Character | Trait) => JSON.stringify([recipient.role, recipient.player]);
-export const promptAnchor = (id: string) => `action-${encodeURIComponent(id)}`;
 
-export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly string[] = []): PromptStep[] {
+export function buildPhaseActions(cards: DeliveryCard[], roleOrder: readonly string[] = []) {
+  const details = new Map<string, PromptDetails>();
   const groups = new Map<string, DeliveryCard[]>();
   for (const card of cards) {
     if (!card.recipient.player) continue;
@@ -129,8 +136,8 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     const index = roleOrder.indexOf(role);
     return index < 0 ? roleOrder.length : index;
   };
-  return Array.from(groups.entries()).flatMap(([id, group]) => {
-    const { entries, choices: inspected, result } = inspectDelivery(group);
+  const steps = Array.from(groups.entries()).flatMap(([id, group]) => {
+    const { entries, choices: inspected, result, drafts, setup } = inspectDelivery(group);
     const { player, role } = group[0].recipient;
     if (!player) return [];
     const choices = Array.from(inspected.values());
@@ -140,15 +147,18 @@ export function buildPromptSteps(cards: DeliveryCard[], roleOrder: readonly stri
     const canAnswer = choices.every(choice => choice.options.length > 0) &&
       (choices.length < 2 || new Set(choices.flatMap(choice => choice.options)).size >= choices.length);
     const preparation = group.find(card => card.preparation)?.preparation;
-    const beforeSend = group.find(card => card.beforeSend)?.beforeSend;
-    const blocked = preparation || (!canAnswer ? 'There are too few eligible targets for this action.' : undefined) ||
-      (!entries.length && !beforeSend ? 'No private result is ready. Send a private ruling if needed.' : undefined);
+    const beforeSend = group.find(card => card.beforeSend)?.beforeSend ||
+      (!canAnswer ? 'There are too few eligible targets for this action.' : undefined);
+    const blocked = preparation ||
+      (!entries.length && !Object.keys(drafts).length && !beforeSend ? 'No suggested message is ready.' : undefined);
     const selectedTargets = needsReply ? [] : choices.flatMap(choice => choice.value ?? []);
     const selections = Object.fromEntries(Array.from(inspected, ([id, choice]) => [id, choice.value ?? '']));
-    return [{ id, player, role, entries, needsReply, selectedTargets, selections, blocked, canSendChoice: choices.length > 0 && canAnswer && !preparation,
+    details.set(id, { setup, impairment: group.find(card => card.impairment)?.impairment, bluffs: group.find(card => card.bluffs)?.bluffs });
+    return [{ id, player, role, entries, drafts, needsReply, selectedTargets, selections, blocked, canSendChoice: choices.length > 0 && canAnswer && !preparation,
       beforeSend, gmWait: group.find(card => card.gmWait)?.gmWait, result,
       bluffRoles: group.find(card => card.bluffRoles)?.bluffRoles }];
   }).sort((first, second) => order(first.role) - order(second.role));
+  return { steps, details };
 }
 
 export function releasedDelivery(steps: PromptStep[], progress?: PromptProgress): DeliveryEntry[] {
@@ -182,50 +192,8 @@ export function releasedDelivery(steps: PromptStep[], progress?: PromptProgress)
   return Array.from(entries.values());
 }
 
-export function promptDelivery(recipient: Character | Trait, delivery?: DeliveryProps): DeliveryProps | undefined {
-  if (!delivery) return undefined;
-  const hasPhoneReply = delivery.choiceReplies?.some(reply => reply.turn === delivery.turn && reply.role === recipient.role &&
-    reply.name.trim().toLowerCase() === recipient.player?.trim().toLowerCase());
-  const id = promptKey(recipient);
-  const choicePhone = delivery.choicePhones?.get(id);
-  if (!delivery.progress || delivery.progress.legacy) return { ...delivery, hasPhoneReply, choicePhone };
-  return {
-    ...delivery,
-    hasPhoneReply,
-    choicePhone,
-    manualChoice: id === delivery.manualReply,
-    sendToPhone: delivery.progress.sent.includes(id) && !delivery.progress.skipped.includes(id) ? delivery.sendToPhone : undefined,
-    lockChoices: id !== delivery.progress.current,
-  };
-}
-
-export function PhaseDelivery({ turn, onDelivery, steps }: DeliveryProps & { steps: PromptStep[] }) {
+export function PhaseDelivery({ turn, onDelivery, steps }: Pick<DeliveryProps, 'turn' | 'onDelivery'> & { steps: PromptStep[] }) {
   const payload = JSON.stringify(steps);
   useEffect(() => { onDelivery(turn, JSON.parse(payload)); }, [onDelivery, turn, payload]);
   return null;
-}
-
-export function displayPlayerPrompt(contents: ReactNode, player: string | undefined, delivery?: DeliveryProps, holdResults = false): ReactNode {
-  if (!player || !delivery) return contents;
-  const approvedName = (name: string) => delivery.connectedNames?.find(approved => approved.trim().toLowerCase() === name.trim().toLowerCase());
-  const connected = !!approvedName(player) && !delivery.manualChoice;
-  const sendToPhone = delivery.sendToPhone;
-
-  const display = (nodes: ReactNode): ReactNode => Children.map(nodes, child => {
-    if (!isValidElement<DeliveryNode>(child)) return child;
-    if (child.type === CopyText) {
-      const { text, deliver, recipient } = child.props;
-      const target = approvedName(recipient || player);
-      if (deliver === 'result' && !recipient && delivery.hasPhoneReply) return child;
-      if (text && deliver === 'prompt' && !recipient && target && delivery.choicePhone) {
-        return cloneElement(child, { phone: { recipient: target, ...delivery.choicePhone } });
-      }
-      if (!text || !deliver || !target || !sendToPhone || delivery.manualChoice || (deliver === 'result' && holdResults)) return child;
-      return cloneElement(child, { phone: { recipient: target, send: () => sendToPhone(target, normalize(text)) } });
-    }
-    if ((connected || delivery.lockChoices) && child.type === 'select' && child.props['data-action']) return cloneElement(child, { disabled: true });
-    if (child.props.children === undefined) return child;
-    return cloneElement(child, {}, display(child.props.children));
-  });
-  return display(contents);
 }
