@@ -646,3 +646,20 @@ select { max-width: 100%; }
   .workspace-actions { flex-wrap: wrap; justify-content: flex-end; gap: 3px; }
   .workspace-actions .button { padding-inline: 6px; font-size: 11px; }
 }
+
+.end-game-layout { display: grid; gap: 14px; min-width: 0; }
+.end-game-review { align-items: start; }
+.end-game-hint { margin: 0; padding: 0 14px 12px; color: var(--muted); font-size: 13px; }
+.end-game-status { padding: 14px; }
+.end-game-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 0 14px 14px; }
+.final-roster { list-style: none; margin: 0; padding: 0 14px 14px; display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); align-items: start; }
+.final-roster > li { display: grid; gap: 4px; min-width: 0; padding: 10px; background: var(--field);
+  border: 1px solid var(--line); border-inline-start: 3px solid var(--alignment, var(--line)); border-radius: 7px; overflow-wrap: anywhere; }
+.final-roster h3 { font-size: 15px; }
+.final-role { color: var(--alignment, var(--text)); font-weight: 650; }
+.final-role span, .final-player-status { color: var(--muted); font-size: 12px; font-weight: 500; }
+.final-traits { color: var(--gold); font-size: 13px; }
+.final-roster details { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+.final-roster details > :not(summary) { margin-top: 8px; }
+.final-roster summary { color: var(--muted); cursor: pointer; }

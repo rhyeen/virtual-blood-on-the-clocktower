@@ -1,7 +1,12 @@
+import type outcomes from './outcomes.json';
+
 export type Phase = 'lobby' | 'opening' | 'night' | 'day';
 export type PublicPlayer = { id?: string; name: string; killed: boolean; finalVoteUsed: boolean };
 export type GamePhase = { phase: Phase; turn: number };
-export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact; ended?: boolean; dayVote?: { player: string } };
+export type Town = GamePhase & { players: PublicPlayer[]; gameMaster: Contact; ended?: boolean; gameNumber?: number; dayVote?: { player: string } };
+export type Outcome = keyof typeof outcomes;
+export type FinalPlayer = PublicPlayer & { role?: string; type?: string; alignment?: 'good' | 'evil'; traits: string[] };
+export type FinalResults = { outcome: Outcome; players: FinalPlayer[] };
 export type Seat = { id: string; name: string; approved: boolean; awaitingPhone?: boolean };
 export type Contact = { id: string; name: string };
 export const storyteller: Contact = { id: 'storyteller', name: 'Storyteller' };
@@ -22,7 +27,7 @@ export type RecordedAction = { name: string; role: string; selections: { action:
 export type Publication = GamePhase & { snapshot: string; roster: (PublicPlayer & { assignmentVersion?: number })[];
   delivery: PrivateDelivery[]; removeSeat?: string; manualActions?: RecordedAction[] };
 export type GmRoom = Town & { revision: number; snapshot: string | null; seats: Seat[]; answers: Answer[]; choiceReplies?: ChoiceReply[];
-  manualResults?: ManualResult[]; promptReceipts?: PromptReceipt[]; networkAddresses: string[]; directMessages: DirectMessage[]; openingCompleted?: boolean };
+  manualResults?: ManualResult[]; promptReceipts?: PromptReceipt[]; networkAddresses: string[]; directMessages: DirectMessage[]; openingCompleted?: boolean; finalResults?: FinalResults };
 export type MessageResponse = {
   kind: 'acknowledged' | 'closed' | 'archived'; at: string | null;
 } | { kind: 'answered'; at: string | null; values: { label: string; value: string }[] };
@@ -34,6 +39,7 @@ export type PlayerRoom = Town & {
   name: string; approved: boolean; role: string | null; inbox: PlayerMessage[];
   alignment?: 'good' | 'evil';
   pendingResultChoices?: string[];
+  finalResults?: FinalResults;
   knownTraits: string[];
   selfId: string; contacts: Contact[]; directMessages: DirectMessage[];
 };

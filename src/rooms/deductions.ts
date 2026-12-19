@@ -79,14 +79,31 @@ export function guessPresence(status: Presence['status']): Presence {
   return { status, confidence: defaultConfidence };
 }
 
-export function useDeductions(room: string, player?: string, name?: string) {
-  const legacyKey = player ? `clocktower:${room}:${player}:deductions` : undefined;
+export function useDeductions(room: string, player?: string, name?: string, gameNumber = 0) {
+  const roomKey = `clocktower:${room}:`;
+  const gameKey = gameNumber ? `${roomKey}round:${gameNumber}:` : roomKey;
+  const legacyKey = player && !gameNumber ? `${roomKey}${player}:deductions` : undefined;
   // The name stays the same when a phone reconnects as a new seat.
-  const key = player && name ? `clocktower:${room}:player:${playerKey(name)}:deductions` : legacyKey;
+  const key = player && name ? `${gameKey}player:${playerKey(name)}:deductions` : legacyKey;
   const persisted = useMemo(() => read(key) ?? read(legacyKey) ?? initial, [key, legacyKey]);
   const [current, setCurrent] = useState<{ key: string; data: Deductions }>();
   const unavailable = useRef<string>();
   const data = current && current.key === key ? current.data : persisted;
+
+  useEffect(() => {
+    if (!gameNumber || !player) return;
+    try {
+      const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index));
+      for (const stored of keys) {
+        if (stored?.startsWith(roomKey) && (stored.endsWith(':deductions') || stored.endsWith(':zoom-night'))) {
+          const round = Number(stored.slice(roomKey.length).match(/^round:(\d+):/)?.[1] ?? 0);
+          if (round < gameNumber) localStorage.removeItem(stored);
+        }
+      }
+    } catch {
+      // The new game still uses a separate key when browser storage is unavailable.
+    }
+  }, [gameNumber, player, roomKey]);
 
   useEffect(() => {
     if (!key) return;

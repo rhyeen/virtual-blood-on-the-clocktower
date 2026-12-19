@@ -244,3 +244,54 @@ test('the impaired Gravekeeper can receive an edited execution clue from the nig
   click('Finish night');
   expect(screen.getByRole('heading', { name: 'Day proceedings' })).toBeVisible();
 });
+
+test('End Game is opened manually and can publish a special outcome after final roster edits', async () => {
+  const roster = [
+    { name: jordan.name, role: 'Mastermind', type: 'outsiderEvil', alignment: 'evil', traits: [], killed: false, finalVoteUsed: false },
+    { name: casey.name, role: 'Oracle', type: 'townsfolk', alignment: 'good', traits: ['Saint'], killed: false, finalVoteUsed: false },
+  ];
+  const request = jest.spyOn(api, 'roomRequest').mockResolvedValue({ outcome: 'mastermind-evil', players: roster });
+  render(consoleWith());
+  const menu = within(screen.getByRole('navigation', { name: 'Game menu' }));
+  expect(menu.getAllByRole('button').map(button => button.textContent).join(' ')).toMatch(/Night.*End Game/);
+  expect(screen.queryByRole('combobox', { name: 'Game outcome' })).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole('combobox', { name: 'Mad Magician player' }), { target: { value: jordan.name } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: casey.name } });
+  fireEvent.click(menu.getByRole('button', { name: 'Start', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Begin opening' }));
+  for (const name of [jordan.name, casey.name]) fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(`Done for ${name}`) }));
+  fireEvent.click(screen.getByRole('button', { name: 'Finish opening' }));
+  const execution = screen.getByRole('combobox', { name: 'Player to execute' });
+  fireEvent.change(execution, { target: { value: within(execution).getByRole('option', { name: jordan.name }).getAttribute('value') } });
+  fireEvent.click(screen.getByRole('button', { name: 'Finish day' }));
+  expect(menu.getByRole('button', { name: 'Day', exact: true })).toHaveAttribute('aria-current', 'page');
+  expect(screen.queryByRole('combobox', { name: 'Game outcome' })).not.toBeInTheDocument();
+  expect(request).not.toHaveBeenCalled();
+
+  fireEvent.click(menu.getByRole('button', { name: 'End Game' }));
+  const outcome = screen.getByRole('combobox', { name: 'Game outcome' });
+  expect(within(outcome).queryByRole('option', { name: /Mastermind/ })).not.toBeInTheDocument();
+  const role = screen.getByRole('combobox', { name: `${jordan.name} role` });
+  const option = within(role).getByRole('option', { name: 'Mastermind', exact: true });
+  fireEvent.change(role, { target: { value: option.getAttribute('value') } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Saint trait player' }), { target: { value: casey.name } });
+  expect(within(outcome).getByRole('option', { name: /Saint executed/ })).toBeVisible();
+  fireEvent.change(outcome, { target: { value: 'mastermind-evil' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send results to all players' }));
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Send final results' }));
+  expect(await screen.findByRole('heading', { name: 'The evil team wins!' })).toBeVisible();
+  expect(request).toHaveBeenCalledWith(`/${credentials.id}/finish`, credentials.token, { outcome: 'mastermind-evil', revision: 0, gameNumber: 0 });
+  expect(screen.getByRole('button', { name: 'Reset this game' })).toBeVisible();
+});
+
+test('a reset lobby can begin a fresh opening with the same approved players', () => {
+  const reset: GmRoom = { ...initial, gameNumber: 1, turn: 8, revision: 12, openingCompleted: false };
+  render(<Game online={{ credentials, initial: reset, room: reset }} />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Oracle player' }), { target: { value: jordan.name } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Begin opening' }));
+  expect(screen.getByRole('region', { name: 'Opening actions' })).toBeVisible();
+  expect(jest.mocked(roomSync.useRoomPublisher).mock.calls.at(-1)?.[2]).toMatchObject({ phase: 'opening', turn: 9 });
+});

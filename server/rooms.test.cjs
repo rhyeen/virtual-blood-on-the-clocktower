@@ -689,3 +689,98 @@ test('private conversations are scoped to participants and the storyteller, with
   assert.equal(gmView.directMessages[4].to.id, 'storyteller');
   assert.equal((await reopened(`${room}/town`)).data.directMessages, undefined);
 });
+
+test('only the GM can lock and reveal the synced final roster, and reset clears play without disconnecting phones', async t => {
+  const listen = await start(t);
+  let api = await listen();
+  const { room, gm } = await create(api, 'Morgan');
+  const ada = await joinPhone(api, room, gm, 'Ada');
+  const evan = await joinPhone(api, room, gm, 'Evan');
+  const guest = await joinPhone(api, room, gm, 'Guest');
+  for (const phone of [ada, evan]) {
+    assert.equal((await api(`${room}/seat`, { token: gm, body: { id: phone.seat, mode: 'approve' } })).status, 200);
+  }
+  const update = {
+    revision: 0, phase: 'night', turn: 1,
+    roster: [
+      { id: ada.seat, name: 'Ada', killed: true, finalVoteUsed: true },
+      { id: evan.seat, name: 'Evan', killed: false, finalVoteUsed: false },
+      { id: 'roster-only', name: 'Off Phone', killed: false, finalVoteUsed: false },
+    ],
+    delivery: [
+      { name: 'Ada', role: 'Oracle', messages: ['A secret clue.'], actions: [] },
+      { name: 'Evan', role: 'Mastermind', messages: [], actions: [] },
+    ],
+    snapshot: JSON.stringify({
+      characters: [
+        { role: 'Oracle', type: 'townsfolk', player: 'Ada' },
+        { role: 'Mastermind', type: 'outsiderEvil', stance: 'good', player: 'Evan' },
+      ],
+      traits: [{ role: 'Drunk', player: 'Evan' }, { role: 'Saint', player: 'Ada' }],
+      playerStates: [{ name: 'Ada', dead: false }, { name: 'Evan', dead: false }],
+    }),
+  };
+  assert.equal((await api(`${room}/publish`, { token: gm, body: update })).status, 200);
+  assert.equal((await api(`${room}/message`, { token: ada.token, body: { to: 'storyteller', body: 'Private conversation' } })).status, 200);
+  const finish = { outcome: 'mastermind-evil', gameNumber: 0, revision: 1 };
+  assert.equal((await api(`${room}/finish`, { token: ada.token, body: finish })).status, 401);
+  assert.equal((await api(`${room}/finish`, { token: gm, body: { ...finish, outcome: ['evil'] } })).status, 400);
+  assert.equal((await api(`${room}/finish`, { token: gm, body: { ...finish, revision: 0 } })).status, 409);
+  const prior = (await api(`${room}/player`, { token: ada.token })).data;
+  assert.equal(prior.finalResults, undefined);
+  assert.doesNotMatch(JSON.stringify(prior), /Mastermind|Drunk/);
+
+  const final = await api(`${room}/finish`, { token: gm, body: finish });
+  assert.equal(final.status, 200);
+  assert.equal(final.data.outcome, 'mastermind-evil');
+  assert.deepEqual(final.data.players.find(player => player.name === 'Evan'), {
+    id: evan.seat, name: 'Evan', killed: false, finalVoteUsed: false, role: 'Mastermind', type: 'outsiderEvil', alignment: 'good', traits: ['Drunk'],
+  });
+  assert.equal(final.data.players.find(player => player.name === 'Ada').killed, false);
+  assert.doesNotMatch(JSON.stringify(final.data), /A secret clue|Private conversation/);
+  assert.deepEqual((await api(`${room}/finish`, { token: gm, body: finish })).data, final.data);
+  assert.equal((await api(`${room}/finish`, { token: gm, body: { ...finish, outcome: 'good' } })).status, 409);
+  assert.equal((await api(`${room}/publish`, { token: gm, body: { ...update, revision: 2 } })).status, 409);
+  assert.equal((await api(`${room}/message`, { token: ada.token, body: { to: 'storyteller', body: 'After the game' } })).status, 409);
+  await api.close();
+  api = await listen();
+  for (const phone of [ada, evan]) {
+    const player = (await api(`${room}/player`, { token: phone.token })).data;
+    assert.equal(player.ended, true);
+    assert.deepEqual(player.finalResults, final.data);
+  }
+  assert.equal((await api(`${room}/town`)).data.finalResults, undefined);
+  assert.equal((await api(`${room}/player`, { token: guest.token })).data.finalResults, undefined);
+
+  assert.equal((await api(`${room}/reset`, { token: ada.token, body: { gameNumber: 0 } })).status, 401);
+  assert.equal((await api(`${room}/reset`, { token: gm, body: { gameNumber: 0 } })).status, 200);
+  const reset = (await api(`${room}/gm`, { token: gm })).data;
+  assert.equal(reset.phase, 'lobby');
+  assert.equal(reset.gameNumber, 1);
+  assert.equal(reset.turn, 2);
+  assert.equal(reset.revision, 3);
+  assert.equal(reset.snapshot, null);
+  assert.equal(reset.ended, undefined);
+  assert.equal(reset.finalResults, undefined);
+  assert.equal(reset.openingCompleted, false);
+  assert.deepEqual(reset.answers, []);
+  assert.deepEqual(reset.directMessages, []);
+  assert.deepEqual(reset.actionRecords, []);
+  assert.equal(reset.players.length, 3);
+  assert.ok(reset.players.every(player => !player.killed && !player.finalVoteUsed));
+  assert.deepEqual(reset.seats.map(seat => seat.approved), [true, true, false]);
+  const player = (await api(`${room}/player`, { token: ada.token })).data;
+  assert.equal(player.approved, true);
+  assert.equal(player.role, null);
+  assert.deepEqual(player.inbox, []);
+  assert.deepEqual(player.knownTraits, []);
+  assert.deepEqual(player.directMessages, []);
+  assert.equal((await api(`${room}/reset`, { token: gm, body: { gameNumber: 0 } })).status, 409);
+  assert.equal((await api(`${room}/end`, { token: gm, body: {} })).status, 409);
+  assert.equal((await api(`${room}/message`, { token: ada.token, body: { to: 'storyteller', body: 'Old draft' } })).status, 409);
+  assert.equal((await api(`${room}/message`, { token: ada.token, body: { to: 'storyteller', body: 'New game', gameNumber: 1 } })).status, 200);
+  assert.equal((await api(`${room}/publish`, { token: gm, body: { ...update, revision: 3, phase: 'opening', turn: 3 } })).status, 200);
+  assert.equal((await api(`${room}/finish`, { token: gm, body: { outcome: 'good', gameNumber: 1, revision: 4 } })).status, 200);
+  assert.equal((await api(`${room}/end`, { token: gm, body: { gameNumber: 1 } })).status, 200);
+  assert.equal((await api(`${room}/player`, { token: ada.token })).data.finalResults.outcome, 'good');
+});

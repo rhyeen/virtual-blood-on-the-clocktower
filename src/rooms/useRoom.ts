@@ -30,11 +30,12 @@ export function useRoom<T>(path: string, token?: string) {
   return { data, error };
 }
 
-export function useRoomPublisher(credentials: Credentials | undefined, initialRevision: number, publication: Publication | undefined, alreadySaved = false) {
+export function useRoomPublisher(credentials: Credentials | undefined, initialRevision: number, publication: Publication | undefined, alreadySaved = false):
+  { error: string; connected: boolean; settled: boolean; revision?: number } {
   const latest = useRef<string>();
   const baseline = useRef<{ room: string; serialized: string }>();
   const [error, setError] = useState('');
-  const [acknowledged, setAcknowledged] = useState<string>();
+  const [acknowledged, setAcknowledged] = useState<{ update: string; revision: number }>();
   const serialized = publication ? JSON.stringify(publication) : undefined;
   const { id, token } = credentials ?? {};
   const room = `${id}:${token}:${initialRevision}`;
@@ -52,7 +53,7 @@ export function useRoomPublisher(credentials: Credentials | undefined, initialRe
     const sync = async () => {
       if (alreadySaved && sent === undefined && baseline.current?.room === room) {
         sent = baseline.current.serialized;
-        if (active) setAcknowledged(sent);
+        if (active) setAcknowledged({ update: sent, revision });
       }
       const latestUpdate = latest.current;
       if (!pending && latestUpdate && latestUpdate !== sent) {
@@ -66,7 +67,7 @@ export function useRoomPublisher(credentials: Credentials | undefined, initialRe
           revision = result.revision;
           sent = update;
           pending = undefined;
-          if (active) { setError(''); setAcknowledged(update); }
+          if (active) { setError(''); setAcknowledged({ update, revision }); }
         } catch (failure) {
           if (!active) return;
           setError(failure instanceof Error ? failure.message : 'Unable to sync room.');
@@ -79,5 +80,6 @@ export function useRoomPublisher(credentials: Credentials | undefined, initialRe
     void sync();
     return () => { active = false; clearTimeout(timer); };
   }, [alreadySaved, id, token, initialRevision, room]);
-  return { error, connected: acknowledged !== undefined && !error, settled: acknowledged !== undefined && acknowledged === serialized && !error };
+  return { error, connected: acknowledged !== undefined && !error, settled: acknowledged !== undefined && acknowledged.update === serialized && !error,
+    revision: acknowledged?.revision };
 }

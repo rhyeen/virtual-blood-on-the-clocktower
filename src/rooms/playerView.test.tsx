@@ -512,3 +512,36 @@ test('a snoozed required conversation keeps its reply draft', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Open now' }));
   expect(chat.getByRole('textbox', { name: 'Required reply' })).toHaveValue('Draft in progress.');
 });
+
+test('final results interrupt the night prompt, then a same-link reset clears notes and keeps the phone approved', () => {
+  const oldNotes = `clocktower:${id}:player:jordan reyes:deductions`;
+  localStorage.setItem(oldNotes, JSON.stringify({ notes: { 'player:avery lee': 'Old game note' } }));
+  const { update } = view({ ...room, phase: 'night', turn: 3, inbox: [
+    { id: 'night-choice', kind: 'choice', phase: 'night', turn: 3, sentAt: date, messages: ['Choose.'],
+      actions: [{ id: 'choice', group: 'Oracle', label: 'Target', options: [{ label: contact.name, value: contact.name }] }] },
+  ] });
+  expect(screen.getByRole('dialog', { name: 'Night has begun' })).toBeVisible();
+  update({ ...room, ended: true, finalResults: { outcome: 'saint', players: [
+    { name: 'Jordan Reyes', role: 'Oracle', killed: false, finalVoteUsed: false, traits: ['Saint'] },
+    { name: contact.name, role: 'Mad Magician', alignment: 'evil', killed: true, finalVoteUsed: true, traits: ['Drunk'] },
+  ] } });
+  const announcement = within(screen.getByRole('dialog', { name: 'The evil team wins!' }));
+  expect(announcement.getByText('The Saint was executed.')).toBeVisible();
+  expect(screen.queryByText('Traits · Drunk')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: 'Night has begun' })).not.toBeInTheDocument();
+  fireEvent.click(announcement.getByRole('button', { name: 'View results' }));
+  const reveal = within(screen.getByRole('list', { name: 'Revealed players' }));
+  expect(reveal.getByText('Jordan Reyes (You)')).toBeVisible();
+  expect(reveal.getByText('Mad Magician', { exact: true })).toBeVisible();
+  expect(reveal.getByText('Traits · Drunk')).toBeVisible();
+  expect(reveal.getByText('Killed · Final vote used')).toBeVisible();
+
+  update({ ...room, phase: 'lobby', turn: 4, role: null, inbox: [], gameNumber: 1,
+    players: room.players.map(player => ({ ...player, killed: false, finalVoteUsed: false })) });
+  expect(screen.queryByRole('list', { name: 'Revealed players' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Storyteller' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: contact.name, exact: true }));
+  expect(screen.getByRole('textbox', { name: 'Private notes' })).toHaveValue('');
+  expect(localStorage.getItem(oldNotes)).toBeNull();
+  expect(localStorage.getItem(api.tokenKey(id, false))).toBe('phone-token');
+});

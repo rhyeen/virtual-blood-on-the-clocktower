@@ -1,0 +1,7 @@
+{
+  "good": { "label": "Good wins", "announcement": "The good team wins!" },
+  "evil": { "label": "Villains win", "announcement": "The evil team wins!" },
+  "saint": { "label": "Villains win · Saint executed", "announcement": "The evil team wins!", "reason": "The Saint was executed.", "trait": "Saint" },
+  "mastermind-evil": { "label": "Villains win · Mastermind’s final day", "announcement": "The evil team wins!", "reason": "A player was executed on the Mastermind’s final day.", "role": "Mastermind" },
+  "mastermind-good": { "label": "Good wins · Mastermind’s final day", "announcement": "The good team wins!", "reason": "No one was executed on the Mastermind’s final day.", "role": "Mastermind" }
+}

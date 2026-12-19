@@ -90,7 +90,7 @@ export function Conversation({ room, auth, contact, close, snooze, showing, entr
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!body.trim()) return;
-    const result = await run('message', { to: contact.id, body });
+    const result = await run('message', { to: contact.id, body, ...(room.gameNumber && { gameNumber: room.gameNumber }) });
     if (result) entries.remember(result.message ? [savedDirectMessage(result.message)] : [], [draftId]);
   };
   return <PlayerDialog title={`Messages with ${contact.name}`} close={close} snooze={snooze} showing={showing}>
@@ -147,8 +147,8 @@ export function StorytellerMessageAlert({ auth, room, paused, reply }: {
   </PlayerDialog>;
 }
 
-export function StorytellerMessages({ auth, gameMaster, seats, messages, initialRecipient = '', close }: {
-  auth: Credentials; gameMaster: Contact; seats: Seat[]; messages: DirectMessage[]; initialRecipient?: string; close: () => void;
+export function StorytellerMessages({ auth, gameMaster, seats, messages, gameNumber, initialRecipient = '', close }: {
+  auth: Credentials; gameMaster: Contact; seats: Seat[]; messages: DirectMessage[]; gameNumber?: number; initialRecipient?: string; close: () => void;
 }) {
   const { busy, error, run } = useMessageRequest(auth);
   const [recipient, setRecipient] = useState(initialRecipient);
@@ -165,7 +165,7 @@ export function StorytellerMessages({ auth, gameMaster, seats, messages, initial
   const visible = messages.filter(message => !filter || message.from.id === filter || message.to.id === filter);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (recipient && body.trim() && await run('message', { to: recipient, body, mode })) setBody('');
+    if (recipient && body.trim() && await run('message', { to: recipient, body, mode, ...(gameNumber && { gameNumber }) })) setBody('');
   };
   return <PlayerDialog title="Private messages" close={close}>
     {(!!approved.length || pendingRecipient) && <form className="direct-compose" onSubmit={submit}>

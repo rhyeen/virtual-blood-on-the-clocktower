@@ -40,9 +40,6 @@ export function GmRoomSettings({ auth, room, phase, error, connected, settled, c
   const [status, setStatus] = useState<{ text: string; error?: boolean }>();
   const [busy, setBusy] = useState(false);
   const [startingNew, setStartingNew] = useState(false);
-  const [newPassword, setNewPassword] = useState('');
-  const [newGameError, setNewGameError] = useState('');
-  const [creatingGame, setCreatingGame] = useState(false);
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   const lanAddress = loopback ? room.networkAddresses?.[0] : undefined;
   const origin = lanAddress ? `${window.location.protocol}//${lanAddress}${window.location.port ? `:${window.location.port}` : ''}` : window.location.origin;
@@ -68,31 +65,8 @@ export function GmRoomSettings({ auth, room, phase, error, connected, settled, c
       setStatus({ text: 'Select the player link to copy it.' });
     }
   };
-  const startNewGame = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!startHandoff || creatingGame || !settled || newPassword.trim().length < 4) return;
-    setCreatingGame(true);
-    setNewGameError('');
-    try {
-      const next = await roomRequest<Credentials>('', undefined, { password: newPassword, gameMasterName: gmName });
-      localStorage.setItem(tokenKey(next.id, true), next.token);
-      startHandoff(next.id);
-    } catch (failure) {
-      setNewGameError(failure instanceof Error ? failure.message : 'Unable to start a new game. Try again.');
-      setCreatingGame(false);
-    }
-  };
-  if (startingNew) return <PlayerDialog key="new-game" title="Start a new game" close={creatingGame ? undefined : () => setStartingNew(false)} closeLabel="Cancel">
-    <form className="room-manager room-settings" onSubmit={startNewGame}>
-      <p>Are you sure you want to start a new game? You won’t be able to return to this game unless you use its direct link and enter the password.</p>
-      <label>New game password<input type="password" autoComplete="new-password" minLength={4} maxLength={128} required
-        value={newPassword} onChange={event => setNewPassword(event.target.value)} disabled={creatingGame} /></label>
-      {newGameError && <p className="room-error" role="alert">{newGameError}</p>}
-      <div className="dialog-actions"><button className="button button-danger" disabled={creatingGame || !settled || newPassword.trim().length < 4}>
-        {creatingGame ? 'Starting…' : 'Start new game'}
-      </button></div>
-    </form>
-  </PlayerDialog>;
+  if (startingNew && startHandoff) return <NewGameDialog gameMasterName={gmName} settled={settled}
+    close={() => setStartingNew(false)} startHandoff={startHandoff} />;
   return <PlayerDialog key="settings" title="Game room" close={close}>
     <div className="room-manager room-settings">
       <p className="room-hint">{phaseTitle(phase)} · {connected ? 'Synced' : 'Connecting'}</p>
@@ -112,5 +86,38 @@ export function GmRoomSettings({ auth, room, phase, error, connected, settled, c
       <div className="room-settings-new-game"><button type="button" className="button button-danger" disabled={!startHandoff || !settled || busy || !!error}
         onClick={() => setStartingNew(true)}>Start a new game</button></div>
     </div>
+  </PlayerDialog>;
+}
+
+export function NewGameDialog({ gameMasterName, startHandoff, settled, close }: {
+  gameMasterName: string; startHandoff: (nextId: string) => void; settled: boolean; close: () => void;
+}) {
+  const [newPassword, setNewPassword] = useState('');
+  const [newGameError, setNewGameError] = useState('');
+  const [creatingGame, setCreatingGame] = useState(false);
+  const startNewGame = async (event: FormEvent) => {
+    event.preventDefault();
+    if (creatingGame || !settled || newPassword.trim().length < 4) return;
+    setCreatingGame(true);
+    setNewGameError('');
+    try {
+      const next = await roomRequest<Credentials>('', undefined, { password: newPassword, gameMasterName });
+      localStorage.setItem(tokenKey(next.id, true), next.token);
+      startHandoff(next.id);
+    } catch (failure) {
+      setNewGameError(failure instanceof Error ? failure.message : 'Unable to start a new game. Try again.');
+      setCreatingGame(false);
+    }
+  };
+  return <PlayerDialog key="new-game" title="Start a new game" close={creatingGame ? undefined : close} closeLabel="Cancel">
+    <form className="room-manager room-settings" onSubmit={startNewGame}>
+      <p>Are you sure you want to start a new game? You won’t be able to return to this game unless you use its direct link and enter the password.</p>
+      <label>New game password<input type="password" autoComplete="new-password" minLength={4} maxLength={128} required
+        value={newPassword} onChange={event => setNewPassword(event.target.value)} disabled={creatingGame} /></label>
+      {newGameError && <p className="room-error" role="alert">{newGameError}</p>}
+      <div className="dialog-actions"><button className="button button-danger" disabled={creatingGame || !settled || newPassword.trim().length < 4}>
+        {creatingGame ? 'Starting…' : 'Start new game'}
+      </button></div>
+    </form>
   </PlayerDialog>;
 }
